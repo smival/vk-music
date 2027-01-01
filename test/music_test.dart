@@ -32,6 +32,32 @@ void main() {
     expect(allowed(Uri.parse('http://vk.com/')), isFalse);
     expect(allowed(Uri.parse('https://vk.com.example.org/')), isFalse);
   });
+  testWidgets('Формат по умолчанию M4A, оба профиля MP3 сохраняются', (
+    tester,
+  ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final saved = <int>[];
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      expect(call.method, 'downloadBitrate');
+      saved.add(call.arguments as int);
+      return call.arguments;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(mediaChannel, null);
+      downloadBitrate.value = 0;
+    });
+    await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
+    expect(find.text('M4A (оригинал)'), findsOneWidget);
+    for (final rate in [192, 320, 0]) {
+      await tester.tap(find.text('Формат скачивания'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(downloadFormats[rate]!));
+      await tester.pumpAndSettle();
+      expect(find.text(downloadFormats[rate]!), findsOneWidget);
+    }
+    expect(saved, [192, 320, 0]);
+  });
   testWidgets('До входа библиотека не показывается', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: Music()));
     expect(find.text('Войти через ВК'), findsOneWidget);

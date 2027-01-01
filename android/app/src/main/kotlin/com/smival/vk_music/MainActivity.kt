@@ -226,6 +226,13 @@ class MainActivity : FlutterActivity() {
                     "version"->result.success(packageManager.getPackageInfo(packageName,0).versionName)
                     "unavailable"->result.success(if(!synced)emptyList<Int>() else
                         library.filter { it.options.isEmpty() || it.number in failedSources }.map{it.number})
+                    "downloadBitrate" -> {
+                        val value = call.arguments as? Int
+                        if (value != null && value in listOf(0, 192, 320)) {
+                            prefs.edit().putInt("downloadBitrate", value).apply()
+                        }
+                        result.success(prefs.getInt("downloadBitrate", 0))
+                    }
                     "darkTheme"->{
                         val prefs=getSharedPreferences("display",MODE_PRIVATE)
                         (call.arguments as? Boolean)?.let{prefs.edit().putBoolean("dark",it).apply()}
@@ -814,10 +821,11 @@ class MainActivity : FlutterActivity() {
             return
         }
         val job = AudioExport(applicationContext, store.exportSource(cached != null))
+        val bitrate = prefs.getInt("downloadBitrate", 0)
         export = job
         downloads.execute {
             val outcome = runCatching {
-                job.save(song) { percent ->
+                job.save(song, bitrate) { percent ->
                     runOnUiThread {
                         if (!isDestroyed && export === job) PlaybackService.controls?.invokeMethod("fileProgress", percent)
                     }

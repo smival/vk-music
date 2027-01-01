@@ -11,6 +11,12 @@ import 'tracks.dart';
 String appVersion = "";
 final resumeEnabled = ValueNotifier<bool>(true);
 int playbackMode = 0;
+final downloadBitrate = ValueNotifier<int>(0);
+const downloadFormats = {
+  0: 'M4A (оригинал)',
+  192: 'MP3 · 192 кбит/с',
+  320: 'MP3 · 320 кбит/с',
+};
 final darkTheme = ValueNotifier<bool>(true);
 
 Future<void> main() async {
@@ -20,6 +26,8 @@ Future<void> main() async {
   resumeEnabled.value =
       await mediaChannel.invokeMethod<bool>('resumeEnabled') ?? true;
   playbackMode = await mediaChannel.invokeMethod<int>('mode') ?? 0;
+  downloadBitrate.value =
+      await mediaChannel.invokeMethod<int>('downloadBitrate') ?? 0;
   runApp(const MusicApp());
 }
 
@@ -96,6 +104,50 @@ class SettingsScreen extends StatelessWidget {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
                         content: Text('Не удалось сохранить настройку'),
+                      ),
+                    );
+                  }
+                }
+              },
+            ),
+          ),
+          ValueListenableBuilder<int>(
+            valueListenable: downloadBitrate,
+            builder: (context, bitrate, _) => ListTile(
+              leading: const Icon(Icons.file_download_outlined),
+              title: const Text('Формат скачивания'),
+              subtitle: Text(downloadFormats[bitrate]!),
+              trailing: const Icon(Icons.expand_more),
+              onTap: () async {
+                final value = await showDialog<int>(
+                  context: context,
+                  builder: (ctx) => SimpleDialog(
+                    title: const Text('Формат скачивания'),
+                    children: [
+                      for (final option in downloadFormats.entries)
+                        ListTile(
+                          title: Text(option.value),
+                          trailing: option.key == bitrate
+                              ? const Icon(Icons.check)
+                              : null,
+                          onTap: () => Navigator.pop(ctx, option.key),
+                        ),
+                    ],
+                  ),
+                );
+                if (value == null || value == bitrate) return;
+                try {
+                  downloadBitrate.value =
+                      await mediaChannel.invokeMethod<int>(
+                        'downloadBitrate',
+                        value,
+                      ) ??
+                      bitrate;
+                } on PlatformException {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Не удалось сохранить формат'),
                       ),
                     );
                   }

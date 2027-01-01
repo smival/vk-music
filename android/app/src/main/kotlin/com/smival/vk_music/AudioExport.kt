@@ -118,50 +118,73 @@ internal class AudioExport(private val context: Context, private val source: Dat
         }
     }
 
-    fun save(song: Song, progress: (Int) -> Unit): String {
+    fun save(song: Song, bitrate: Int, progress: (Int) -> Unit): String {
         val base = (song.artist + " - " + song.name).replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_")
             .trim(' ','.').take(60).ifBlank { "Track" }
-        val file = File.createTempFile("audio-", ".m4a", context.cacheDir)
+        val original = File.createTempFile("audio-", ".m4a", context.cacheDir)
+        var converted: File? = null
         try {
-            file.outputStream().buffered().use { copy(song,it,progress) }
-            validate(file,song)
+            original.outputStream().buffered().use { output ->
+                copy(song, output) { progress(if (bitrate == 0) it else it / 2) }
+            }
+            validate(original, song)
             checkRunning()
-            if (Build.VERSION.SDK_INT < 29) {
-                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                dir.mkdirs()
-                var target = File(dir,"$base.m4a")
-                var suffix = 1
-                while (!target.createNewFile()) target = File(dir,"$base (" + suffix++ + ").m4a")
-                try {
-                    target.outputStream().use { publish(file,it) }
-                    return target.name
-                } catch (e: Exception) {
-                    target.delete()
-                    throw e
+            if (bitrate == 0) return saveFile(original, base)
+            val target = File.createTempFile("audio-", ".mp3", context.cacheDir)
+            converted = target
+            var last = 49
+            convertMp3(original, target, bitrate) { timeUs ->
+                checkRunning()
+                val percent = 50 + (timeUs * 49 / (song.seconds.coerceAtLeast(1) * 1000000L)).coerceIn(0, 49).toInt()
+                if (percent > last) {
+                    progress(percent)
+                    last = percent
                 }
             }
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "$base.m4a")
-                put(MediaStore.MediaColumns.MIME_TYPE, "audio/mp4")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val destination = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+            validate(target, song)
+            checkRunning()
+            return saveFile(target, base)
+        } finally {
+            original.delete()
+            converted?.delete()
+        }
+    }
+
+    private fun saveFile(file: File, base: String): String {
+        val extension = file.extension
+        if (Build.VERSION.SDK_INT < 29) {
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            dir.mkdirs()
+            var target = File(dir,"$base.$extension")
+            var suffix = 1
+            while (!target.createNewFile()) target = File(dir,"$base (" + suffix++ + ").$extension")
             try {
-                checkNotNull(resolver.openOutputStream(destination)).use { publish(file,it) }
-                val name = resolver.query(destination, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null,null,null)
-                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                check(resolver.update(destination, values,null,null) == 1)
-                return name ?: "$base.m4a"
+                target.outputStream().use { publish(file,it) }
+                return target.name
             } catch (e: Exception) {
-                resolver.delete(destination,null,null)
+                target.delete()
                 throw e
             }
-        } finally {
-            file.delete()
+        }
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "$base.$extension")
+            put(MediaStore.MediaColumns.MIME_TYPE, if (extension == "mp3") "audio/mpeg" else "audio/mp4")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val destination = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+        try {
+            checkNotNull(resolver.openOutputStream(destination)).use { publish(file,it) }
+            val name = resolver.query(destination, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null,null,null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            check(resolver.update(destination, values,null,null) == 1)
+            return name ?: "$base.$extension"
+        } catch (e: Exception) {
+            resolver.delete(destination,null,null)
+            throw e
         }
     }
 
