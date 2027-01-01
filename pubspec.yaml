@@ -1,0 +1,21 @@
+name: vk_music
+description: "Experimental VK Music client for Android with offline playback."
+publish_to: 'none'
+version: 0.1.15+15
+
+environment:
+  sdk: ^3.13.5
+
+dependencies:
+  flutter:
+    sdk: flutter
+  webview_flutter: 4.14.1
+  webview_flutter_android: 4.14.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

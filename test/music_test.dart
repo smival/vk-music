@@ -1,0 +1,574 @@
+import 'dart:async';
+import "dart:convert";
+
+import 'package:vk_music/player.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vk_music/tracks.dart';
+import 'package:vk_music/main.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+void main() {
+  test('Накопительные страницы сохраняют повторы на границе', () {
+    final rows = decodeTracks(
+      '[[1,"Z","B","1:07:03","7",""],[2,"Z","B","1:07:03","7",""],[3,"Z","C","","8",""]]',
+    );
+    expect(extendsSnapshot(rows.take(1).toList(), rows), isTrue);
+    expect(extendsSnapshot(rows, rows), isTrue);
+    expect(extendsSnapshot(rows, rows.take(2).toList()), isFalse);
+    expect(extendsSnapshot(rows, [rows.first, rows.last]), isFalse);
+    expect(extendsSnapshot(rows, [...rows.reversed]), isFalse);
+  });
+  test('Сохраняет индексы, порядок, повторы и пустую дату', () {
+    final rows = decodeTracks(
+      '[[1,"Z","B","","7",""],[2,"A","A","","2",""],[3,"Z","B","","7",""]]',
+    );
+    expect(rows.map((e) => e.id), ['7', '2', '7']);
+    expect(rows.last.index, 3);
+    expect(rows.first.added, isEmpty);
+  });
+  test('Навигация только по HTTPS внутри ВК', () {
+    expect(allowed(Uri.parse('https://id.vk.com/')), isTrue);
+    expect(allowed(Uri.parse('http://vk.com/')), isFalse);
+    expect(allowed(Uri.parse('https://vk.com.example.org/')), isFalse);
+  });
+  testWidgets('До входа библиотека не показывается', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Music()));
+    expect(find.text('Войти через ВК'), findsOneWidget);
+    expect(find.byType(ListTile), findsNothing);
+    expect(find.byTooltip('Кеш ВК'), findsOneWidget);
+    expect(find.text('Тест MP3 с Mac'), findsOneWidget);
+  });
+
+  testWidgets('Сбой обновления не очищает последний удачный список', (
+    tester,
+  ) async {
+    var calls = 0;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      if (call.method == 'sync') {
+        if (calls++ > 0) throw PlatformException(code: 'INCOMPLETE');
+        return '[[1,"Z","B","","7",""],[2,"Z","B","","7",""]]';
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+    await tester.pumpWidget(const MaterialApp(home: Music()));
+    await tester.tap(find.text('Загрузить мою музыку'));
+    await tester.pumpAndSettle();
+    expect(find.text('B'), findsNWidgets(2));
+    await tester.tap(find.byTooltip('Обновить'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Пришла только часть'), findsOneWidget);
+    expect(find.text('B'), findsNWidgets(2));
+  });
+  testWidgets('Журнал доступен до авторизации и экспортируется по нажатию', (
+    tester,
+  ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final exports = <bool>[];
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      if (call.method == 'journal') return 'HTTP 200';
+      if (call.method == 'export') exports.add(call.arguments as bool);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+    await tester.pumpWidget(const MaterialApp(home: Music()));
+    await tester.tap(find.byTooltip('Журнал'));
+    await tester.pumpAndSettle();
+    expect(find.text('HTTP 200'), findsOneWidget);
+    expect(exports, isEmpty);
+    await tester.tap(find.text('Сохранить TXT'));
+    await tester.tap(find.text('Поделиться'));
+    expect(exports, [false, true]);
+  });
+  testWidgets('Сохранённый трек сохраняет номер и перематывается', (
+    tester,
+  ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    List<dynamic>? seek;
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      if (call.method == 'cached') return '[[31,"A","B","3:19","7",""]]';
+      if (call.method == 'state') return [0, 1, 0, 45000, 199000, 1, 1, -1];
+      if (call.method == 'seek') seek = call.arguments as List;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+    await tester.pumpWidget(const MaterialApp(home: Music()));
+    await tester.tap(find.byTooltip('Кеш ВК'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('B'));
+    await tester.pumpAndSettle();
+    expect(find.text('31 · B'), findsOneWidget);
+    expect(find.byTooltip('Сохранено'), findsOneWidget);
+    expect(find.text('0:45'), findsOneWidget);
+    await tester.tap(find.byType(Slider));
+    await tester.pumpAndSettle();
+    expect(seek![0], 0);
+    expect(seek![1], closeTo(99500, 500));
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('Галочки, статистика, буфер и массовое сохранение', (
+    tester,
+  ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var started = false;
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      if (call.method == 'sync') {
+        return '[[1,"A","One","2:00","1",""],[2,"A","Two","1:00","2",""]]';
+      }
+      if (call.method == 'cacheInfo') {
+        return started
+            ? [2, 2, 4500000, 0, 0, 0, 0, 1, 2]
+            : [2, 1, 1200000, 0, 0, 0, 0, 2];
+      }
+      if (call.method == 'state') {
+        return [0, 1, 0, 4000, 120000, 1, 0, -1, 45000];
+      }
+      if (call.method == 'saveAll') started = true;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+    await tester.pumpWidget(const MaterialApp(home: Music()));
+    await tester.tap(find.text('Загрузить мою музыку'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.check), findsOneWidget);
+    await tester.tap(find.text('One'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Slider>(find.byType(Slider)).secondaryTrackValue,
+      45000,
+    );
+    await tester.tap(find.text('Сохранить все'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.check), findsNWidgets(2));
+    expect(
+      tester.widget<Slider>(find.byType(Slider)).secondaryTrackValue,
+      120000,
+    );
+    await tester.tap(find.byType(PopupMenuButton<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Статистика'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('4.5 МБ'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets(
+    'Три загрузки следуют за стартом, не за процентами или завершением',
+    (tester) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      bool playing = false;
+      messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+        if (call.method == 'sync') {
+          return jsonEncode(
+            List.generate(
+              60,
+              (i) => [i + 1, 'Artist', 'Song $i', '3:12', '$i', ''],
+            ),
+          );
+        }
+        if (call.method == 'state') {
+          return [0, playing ? 1 : 0, 0, 0, 192000, 1, 0, -1, 100];
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+      await tester.pumpWidget(const MaterialApp(home: Music()));
+      await tester.tap(find.text('Загрузить мою музыку'));
+      await tester.pumpAndSettle();
+      Future<void> event(int n, int progress, {bool allow = true}) async {
+        await messenger.handlePlatformMessage(
+          mediaChannel.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('cacheRow', [n, progress, allow]),
+          ),
+          (_) {},
+        );
+      }
+
+      final scroll = tester.widget<ListView>(find.byType(ListView)).controller!;
+      for (final n in [21, 22, 23]) {
+        await event(n, -1);
+        await event(n, n);
+      }
+      await tester.pumpAndSettle();
+      expect(scroll.offset, greaterThan(0));
+      for (final n in [21, 22, 23]) {
+        final bar = find.byKey(ValueKey('cache-$n'));
+        expect(tester.widget<LinearProgressIndicator>(bar).value, n / 100);
+        expect(
+          tester.getRect(find.byType(ListView)).contains(tester.getCenter(bar)),
+          isTrue,
+        );
+      }
+      scroll.jumpTo(0);
+      await event(21, 70);
+      await event(22, 80);
+      await event(23, -2);
+      await tester.pumpAndSettle();
+      expect(scroll.offset, 0);
+      await event(24, -1);
+      await event(24, 5);
+      await tester.pumpAndSettle();
+      expect(scroll.offset, greaterThan(0));
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      playing = true;
+      await tester.tap(find.text('Song 0'));
+      await tester.pumpAndSettle();
+      await event(21, -2);
+      await event(25, -1, allow: false);
+      await event(25, 5);
+      await tester.pumpAndSettle();
+      expect(scroll.offset, 0);
+      await event(22, -2);
+      await event(24, -2);
+      await event(25, -2);
+      playing = false;
+      await tester.tap(find.text('Song 0'));
+      await tester.pumpAndSettle();
+      await event(50, -1);
+      await event(50, 42);
+      await tester.pumpAndSettle();
+      expect(find.text('42%'), findsOneWidget);
+      await event(50, -2);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('cache-50')), findsNothing);
+      expect(find.byIcon(Icons.check), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets('Карточка без даты и обложки не запускает воспроизведение', (
+    tester,
+  ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var plays = 0;
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      if (call.method == 'sync') {
+        return '[[1,"Group","Track","2:32","-123_678",""]]';
+      }
+      if (call.method == 'select') {
+        plays++;
+      }
+      if (call.method == 'state') {
+        return [0, 1, 0, 5000, 152000, 1, 0, -1, 15000];
+      }
+      if (call.method == 'format') {
+        return ['audio/mp4a-latm', 192000, 44100, 2];
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+    await tester.pumpWidget(const MaterialApp(home: Music()));
+    await tester.tap(find.text('Загрузить мою музыку'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.music_note_rounded), findsOneWidget);
+    await tester.longPress(find.text('Track'));
+    await tester.pumpAndSettle();
+    expect(plays, 0);
+    expect(find.text('-123'), findsOneWidget);
+    expect(find.text('678'), findsOneWidget);
+    expect(find.text('Дата добавления'), findsOneWidget);
+    await tester.tap(find.text('Закрыть'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Track'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1 · Track'));
+    await tester.pumpAndSettle();
+    expect(find.text('192 кбит/с'), findsOneWidget);
+    expect(find.text('44100 Гц'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('Компактные строки, зазор 1 px, тема и статистика обложек', (
+    tester,
+  ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    bool? setting;
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      if (call.method == 'sync') {
+        return '[[1,"A","First","3:14","1_1",""],[2,"B","Second","4:05","1_2",""]]';
+      }
+      if (call.method == 'cacheInfo') {
+        return [2, 0, 0, 0, 0, 0, 0];
+      }
+      if (call.method == 'coverStats') {
+        return [1, 2, 1, 0, 0];
+      }
+      if (call.method == 'darkTheme') {
+        setting = call.arguments as bool;
+        return setting;
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(mediaChannel, null);
+      darkTheme.value = true;
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    tester.view.devicePixelRatio = 3;
+    tester.view.physicalSize = const Size(1080, 2220);
+    await tester.pumpWidget(const MusicApp());
+    expect(
+      Theme.of(tester.element(find.byType(Music))).brightness,
+      Brightness.dark,
+    );
+    await tester.tap(find.text('Загрузить мою музыку'));
+    await tester.pumpAndSettle();
+    final a = tester.getRect(find.byType(TrackArt).first);
+    final b = tester.getRect(find.byType(TrackArt).last);
+    expect(a.width, closeTo(a.height, .001));
+    expect(a.left, 0);
+    expect((b.top - a.bottom) * 3, closeTo(1, .001));
+    expect(tester.getTopLeft(find.text('First')).dx, closeTo(88, 1));
+    expect(
+      tester.getTopRight(find.text('#1')).dx,
+      closeTo(tester.getTopRight(find.text('3:14')).dx, .001),
+    );
+    expect(
+      tester.getTopLeft(find.text('#1')).dy,
+      lessThan(tester.getTopLeft(find.text('3:14')).dy),
+    );
+    await tester.tap(find.byType(PopupMenuButton<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Настройки'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Тёмная тема'));
+    await tester.pumpAndSettle();
+    expect(setting, false);
+    expect(
+      Theme.of(tester.element(find.byType(SettingsScreen))).brightness,
+      Brightness.light,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('First'), findsOneWidget);
+    await tester.tap(find.byType(PopupMenuButton<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Статистика'));
+    await tester.pumpAndSettle();
+    expect(find.text('Обложки доступны · 1 из 2'), findsOneWidget);
+    expect(find.textContaining('Не проверено · 1'), findsOneWidget);
+  });
+  testWidgets(
+    'Первый запуск №75 сохраняет прокрутку, кеш важнее ошибки потока',
+    (tester) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+        if (call.method == 'sync') {
+          return jsonEncode(
+            List.generate(
+              120,
+              (i) => [i + 1, 'Artist', 'Title ${i + 1}', '3:12', '$i', ''],
+            ),
+          );
+        }
+        if (call.method == 'cacheInfo') {
+          return [120, 1, 0, 0, 0, 0, 0, 74];
+        }
+        if (call.method == 'unavailable') {
+          return [74, 76];
+        }
+        if (call.method == 'select') {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+        }
+        if (call.method == 'state') {
+          return [74, 1, 0, 100, 192000, 1, 0, -1, 5000];
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+      await tester.pumpWidget(const MaterialApp(home: Music()));
+      await tester.tap(find.text('Загрузить мою музыку'));
+      await tester.pumpAndSettle();
+      final view = tester.widget<ListView>(find.byType(ListView));
+      final offset = view.itemExtent! * 73;
+      view.controller!.jumpTo(offset);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.check), findsOneWidget);
+      expect(find.byTooltip('Нет доступного потока'), findsOneWidget);
+      await tester.tap(find.text('Title 75'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(view.controller!.offset, offset);
+      await tester.pumpAndSettle();
+      expect(view.controller!.offset, offset);
+      expect(find.text('75 · Title 75'), findsOneWidget);
+      view.controller!.jumpTo(0);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Показать в списке'));
+      await tester.pumpAndSettle();
+      expect(find.text('Title 75'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets('Фильтр не меняет плеер, режим и переходы передаются очереди', (
+    tester,
+  ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      calls.add(call);
+      if (call.method == 'sync') {
+        return '[[1,"A","One","2:00","1",""],[2,"B","Two","2:00","2",""]]';
+      }
+      if (call.method == 'cached') {
+        return call.arguments == true ? '[[2,"B","Two","2:00","2",""]]' : '[]';
+      }
+      if (call.method == 'state') return [0, 1, 0, 45000, 120000, 1, 0, -1];
+      return null;
+    });
+    addTearDown(() {
+      playbackMode = 0;
+      messenger.setMockMethodCallHandler(mediaChannel, null);
+    });
+    await tester.pumpWidget(const MaterialApp(home: Music()));
+    await tester.tap(find.text('Загрузить мою музыку'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('One'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Кеш ВК'));
+    await tester.pumpAndSettle();
+    expect(find.text('One'), findsNothing);
+    expect(find.text('1 · One'), findsOneWidget);
+    expect(find.byTooltip('Пауза'), findsOneWidget);
+    expect(find.byTooltip('Сохранить'), findsOneWidget);
+    await tester.tap(find.byTooltip('Показать в списке'));
+    await tester.pumpAndSettle();
+    expect(find.text('One'), findsOneWidget);
+    for (final label in ['По кругу', 'В случайном порядке', 'Повторять трек']) {
+      await tester.tap(find.byTooltip(label));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.byTooltip('Следующий'));
+    await tester.pumpAndSettle();
+    expect(calls.where((c) => c.method == 'mode').map((c) => c.arguments), [
+      1,
+      2,
+      0,
+    ]);
+    expect(calls.singleWhere((c) => c.method == 'step').arguments, 1);
+    expect(calls.where((c) => c.method == 'select').length, 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets('Возобновление с позиции в кеше при запуске', (tester) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      if (call.method == 'resume') return true;
+      if (call.method == 'resumeRows') return '[[5,"A","Five","3:00","5",""]]';
+      if (call.method == 'state') return [0, 1, 0, 83000, 180000, 1, 1, -1];
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+    await tester.pumpWidget(const MaterialApp(home: Music()));
+    await tester.pumpAndSettle();
+    expect(find.text('5 · Five'), findsOneWidget);
+    expect(find.text('1:23'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Старт из кеша до окончания синхронизации, без перезапуска', (
+    tester,
+  ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final wait = Completer<String>();
+    const rows = '[[1,"A","First","2:00","1",""]]';
+    var resumes = 0;
+    var syncing = false;
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      if (call.method == 'restore') return rows;
+      if (call.method == 'resume') {
+        resumes++;
+        return true;
+      }
+      if (call.method == 'sync') {
+        syncing = call.arguments == true;
+        return wait.future;
+      }
+      if (call.method == 'state') {
+        return [0, 1, 0, 42000, 120000, 1, 1, -1, 0, 0];
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+    await tester.pumpWidget(const MaterialApp(home: Music()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(syncing, isTrue);
+    expect(find.text('0:42'), findsOneWidget);
+    expect(find.byTooltip('Пауза'), findsOneWidget);
+    wait.complete(rows);
+    await tester.pumpAndSettle();
+    expect(find.text('0:42'), findsOneWidget);
+    expect(resumes, 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets(
+    'Переходы к краям списка и автоматические скачки без центрирования',
+    (tester) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final rows = jsonEncode(
+        List.generate(60, (i) => [i + 1, 'A', 'Song $i', '2:00', '$i', '']),
+      );
+      int index = 0, advances = 0;
+      messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+        if (call.method == 'sync') return rows;
+        if (call.method == 'step') {
+          index += call.arguments as int;
+          advances++;
+        }
+        if (call.method == 'state') {
+          return [index, 1, 0, 1000, 120000, 1, 0, -1, 0, advances];
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+      await tester.pumpWidget(const MaterialApp(home: Music()));
+      await tester.tap(find.text('Загрузить мою музыку'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Song 0'));
+      await tester.pumpAndSettle();
+      final view = tester.widget<ListView>(find.byType(ListView));
+      final pos = view.controller!.position;
+      final height = view.itemExtent!;
+      await tester.tap(find.byTooltip('Следующий'));
+      await tester.pumpAndSettle();
+      expect(pos.pixels, 0);
+      index = 19;
+      await tester.tap(find.byTooltip('Следующий'));
+      await tester.pumpAndSettle();
+      expect(pos.pixels + pos.viewportDimension, closeTo(21 * height, 0.01));
+      pos.jumpTo(20 * height);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Предыдущий'));
+      await tester.pumpAndSettle();
+      expect(pos.pixels, closeTo(19 * height, 0.01));
+      index = 43;
+      advances++;
+      await tester.pump(const Duration(milliseconds: 510));
+      await tester.pumpAndSettle();
+      expect(pos.pixels + pos.viewportDimension, closeTo(44 * height, 0.01));
+      index = 0;
+      advances++;
+      await tester.pump(const Duration(milliseconds: 510));
+      await tester.pumpAndSettle();
+      expect(pos.pixels, 0);
+      pos.jumpTo(9 * height);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(pos.pixels, closeTo(9 * height, 0.01));
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}
