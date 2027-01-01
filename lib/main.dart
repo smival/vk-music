@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
@@ -256,6 +257,7 @@ class _MusicState extends State<Music> {
     }
   }
 
+  int previousArt = -1, nextArt = -1;
   int current = -1;
   int revision = 0;
   Widget art(int i, double size, {bool square = false}) => TrackArt(
@@ -842,6 +844,8 @@ class _MusicState extends State<Music> {
         if (current != state[0]) dragging = null;
         current = state[0];
         playing = state[1] == 1;
+        previousArt = !playing && state.length > 11 ? state[10] : -1;
+        nextArt = !playing && state.length > 11 ? state[11] : -1;
         position = state[3];
         duration = state[4];
         seekable = state[5] == 1 && duration > 0;
@@ -1137,11 +1141,12 @@ class _MusicState extends State<Music> {
                 search.clear();
               }),
             ),
-          IconButton(
-            tooltip: 'Журнал',
-            icon: const Icon(Icons.article_outlined),
-            onPressed: logs,
-          ),
+          if (kDebugMode)
+            IconButton(
+              tooltip: 'Журнал',
+              icon: const Icon(Icons.article_outlined),
+              onPressed: logs,
+            ),
           if (c == null)
             IconButton(
               tooltip: cachedOnly ? 'Все треки' : 'Кеш ВК',
@@ -1624,7 +1629,10 @@ class _MusicState extends State<Music> {
           FocusScope.of(context).unfocus();
           setState(() => showingPlayer = page == 1);
         },
-        children: [library, fullPlayer(active)],
+        children: [
+          library,
+          Builder(builder: (_) => fullPlayer(active)),
+        ],
       ),
     );
   }
@@ -1655,8 +1663,95 @@ class _MusicState extends State<Music> {
     }
   }
 
+  final _artwork = <(int, int, String), Future<List<dynamic>?>>{};
+
+  Future<List<dynamic>?> playerImage(int i) => _artwork.putIfAbsent((
+    revision,
+    i,
+    tracks[i].id,
+  ), () => mediaChannel.invokeListMethod<dynamic>('cover', [i, true]));
+
+  Widget artworkStrip(double width, double edge) {
+    final neighbors = [previousArt, nextArt];
+    final paused = neighbors.every(
+      (i) => i >= 0 && i < tracks.length && i != current,
+    );
+    final size = paused ? edge * .83 : edge;
+    const motion = Duration(milliseconds: 320);
+    return SizedBox(
+      width: width,
+      height: edge,
+      child: Stack(
+        children: [
+          for (final side in [if (paused) -1, if (paused) 1, 0])
+            positionedCover(
+              side: side,
+              index: side == 0
+                  ? current
+                  : side < 0
+                  ? previousArt
+                  : nextArt,
+              width: width,
+              size: size,
+              edge: edge,
+              motion: motion,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget positionedCover({
+    required int side,
+    required int index,
+    required double width,
+    required double size,
+    required double edge,
+    required Duration motion,
+  }) {
+    final center = side == 0;
+    final left = (width - size) / 2;
+    final gap = (left * .4).clamp(6.0, 12.0);
+    final offset = center
+        ? left
+        : side < 0
+        ? left - gap - size
+        : width - left + gap;
+    final duplicate = previousArt == nextArt && side == 1;
+    return AnimatedPositioned(
+      key: ValueKey((index, duplicate)),
+      duration: motion,
+      curve: Curves.easeOutCubic,
+      left: offset,
+      top: (edge - size) / 2,
+      width: size,
+      height: size,
+      child: IgnorePointer(
+        ignoring: !center,
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0.0, end: center ? 1.0 : .65),
+          duration: motion,
+          builder: (_, opacity, child) =>
+              Opacity(opacity: opacity, child: child),
+          child: TrackArt(
+            key: ValueKey((revision, index, tracks[index].id)),
+            index: index,
+            size: size,
+            source: playerImage(index),
+            onChanged: center ? () => setState(() => revision++) : null,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget fullPlayer(bool active) {
     final track = active ? tracks[current] : null;
+    _artwork.removeWhere(
+      (key, _) =>
+          key.$1 != revision ||
+          ![current, previousArt, nextArt].contains(key.$2),
+    );
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
@@ -1666,6 +1761,37 @@ class _MusicState extends State<Music> {
           onPressed: () => openPage(0),
         ),
         title: const Text('Сейчас играет'),
+        actions: [
+          if (active)
+            FutureBuilder<List<dynamic>?>(
+              key: ValueKey((revision, current, track!.id)),
+              future: playerImage(current),
+              builder: (context, snapshot) {
+                if ((snapshot.data?[1] as int? ?? -1) < 0) {
+                  return const SizedBox.shrink();
+                }
+                return IconButton(
+                  tooltip: 'Об этой обложке',
+                  icon: const Icon(Icons.more_horiz),
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text('Обложка создана на устройстве'),
+                      content: const Text(
+                        'Исходную обложку найти не удалось. Чтобы создать другую, нажмите и удерживайте обложку, затем подтвердите смену.',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('Понятно'),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+        ],
         centerTitle: true,
       ),
       body: SafeArea(
@@ -1674,12 +1800,12 @@ class _MusicState extends State<Music> {
             : LayoutBuilder(
                 builder: (context, box) {
                   final available = box.maxWidth - 32;
-                  final playSize = ((available - 96) * .39).clamp(64.0, 104.0);
-                  final skipSize = ((available - 96 - playSize) / 2).clamp(
+                  final playSize = (available * .38).clamp(80.0, 140.0);
+                  final skipSize = ((available - playSize) / 2).clamp(
                     48.0,
-                    80.0,
+                    112.0,
                   );
-                  final edge = (box.maxHeight - playSize - 208)
+                  final edge = (box.maxHeight - playSize - 248)
                       .clamp(140.0, 520.0)
                       .clamp(0.0, box.maxWidth - 40);
                   final skipStyle = IconButton.styleFrom(
@@ -1701,12 +1827,7 @@ class _MusicState extends State<Music> {
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            TrackArt(
-                              key: ValueKey((revision, current, track.id)),
-                              index: current,
-                              size: edge,
-                              onChanged: () => setState(() => revision++),
-                            ),
+                            artworkStrip(edge, edge),
                             Column(
                               children: [
                                 const SizedBox(height: 16),
@@ -1736,7 +1857,45 @@ class _MusicState extends State<Music> {
                             ),
                             Column(
                               children: [
-                                const SizedBox(height: 12),
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    IconButton(
+                                      tooltip: const [
+                                        'По кругу',
+                                        'В случайном порядке',
+                                        'Повторять трек',
+                                      ][playbackMode],
+                                      style: secondaryStyle,
+                                      onPressed: mode,
+                                      icon: Icon(
+                                        const [
+                                          Icons.repeat,
+                                          Icons.shuffle,
+                                          Icons.repeat_one,
+                                        ][playbackMode],
+                                      ),
+                                    ),
+                                    IconButton(
+                                      style: secondaryStyle,
+                                      tooltip: exporting
+                                          ? 'Отменить скачивание'
+                                          : 'Скачать в Загрузки',
+                                      onPressed: exporting
+                                          ? () =>
+                                                mediaChannel.invokeMethod<void>(
+                                                  'cancelFile',
+                                                )
+                                          : exportTrack,
+                                      icon: Icon(
+                                        exporting
+                                            ? Icons.cancel_outlined
+                                            : Icons.file_download_outlined,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                                 Slider(
                                   max: duration > 0 ? duration.toDouble() : 1,
                                   value: (dragging ?? position.toDouble())
@@ -1769,22 +1928,6 @@ class _MusicState extends State<Music> {
                                       MainAxisAlignment.spaceBetween,
                                   children: [
                                     IconButton(
-                                      tooltip: const [
-                                        'По кругу',
-                                        'В случайном порядке',
-                                        'Повторять трек',
-                                      ][playbackMode],
-                                      style: secondaryStyle,
-                                      onPressed: mode,
-                                      icon: Icon(
-                                        const [
-                                          Icons.repeat,
-                                          Icons.shuffle,
-                                          Icons.repeat_one,
-                                        ][playbackMode],
-                                      ),
-                                    ),
-                                    IconButton(
                                       tooltip: 'Предыдущий',
                                       style: skipStyle,
                                       onPressed: () => control(-1),
@@ -1812,23 +1955,6 @@ class _MusicState extends State<Music> {
                                       style: skipStyle,
                                       onPressed: () => control(1),
                                       icon: const Icon(Icons.skip_next_rounded),
-                                    ),
-                                    IconButton(
-                                      style: secondaryStyle,
-                                      tooltip: exporting
-                                          ? 'Отменить скачивание'
-                                          : 'Скачать в Загрузки',
-                                      onPressed: exporting
-                                          ? () =>
-                                                mediaChannel.invokeMethod<void>(
-                                                  'cancelFile',
-                                                )
-                                          : exportTrack,
-                                      icon: Icon(
-                                        exporting
-                                            ? Icons.cancel_outlined
-                                            : Icons.file_download_outlined,
-                                      ),
                                     ),
                                   ],
                                 ),
@@ -1858,21 +1984,25 @@ class TrackArt extends StatefulWidget {
     required this.size,
     this.square = false,
     this.onChanged,
+    this.source,
     super.key,
   });
   final int index;
   final double size;
   final bool square;
+  final Future<List<dynamic>?>? source;
   final VoidCallback? onChanged;
   @override
   State<TrackArt> createState() => _TrackArtState();
 }
 
 class _TrackArtState extends State<TrackArt> {
-  late final image = mediaChannel.invokeListMethod<dynamic>('cover', [
-    widget.index,
-    widget.onChanged != null,
-  ]);
+  late final image =
+      widget.source ??
+      mediaChannel.invokeListMethod<dynamic>('cover', [
+        widget.index,
+        widget.onChanged != null,
+      ]);
 
   Future<void> regenerate(int style, String key) async {
     final confirmed = await showDialog<bool>(
@@ -1942,41 +2072,9 @@ class _TrackArtState extends State<TrackArt> {
             );
             final style = data[1] as int;
             if (style < 0 || widget.onChanged == null) return cover;
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                GestureDetector(
-                  onLongPress: () => regenerate(style, data[2] as String),
-                  child: cover,
-                ),
-                Positioned(
-                  top: 10,
-                  right: 10,
-                  child: IconButton(
-                    tooltip: 'Об этой обложке',
-                    style: IconButton.styleFrom(
-                      backgroundColor: Colors.black26,
-                      foregroundColor: Colors.white,
-                    ),
-                    icon: const Icon(Icons.more_horiz),
-                    onPressed: () => showDialog<void>(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: const Text('Обложка создана на устройстве'),
-                        content: const Text(
-                          'Исходную обложку найти не удалось. Чтобы создать другую, нажмите и удерживайте обложку, затем подтвердите смену.',
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(ctx),
-                            child: const Text('Понятно'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+            return GestureDetector(
+              onLongPress: () => regenerate(style, data[2] as String),
+              child: cover,
             );
           },
         ),

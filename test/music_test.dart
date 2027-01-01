@@ -638,6 +638,8 @@ void main() {
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       var style = 3;
+      var playing = true;
+      var index = 0;
       var changes = 0;
       final pixel = base64Decode(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==',
@@ -647,7 +649,26 @@ void main() {
           case 'cached':
             return '[[1,"Океан","Прибой","3:19","7",""],[2,"Лес","Листья","3:19","8",""]]';
           case 'state':
-            return [0, 1, 0, 45000, 199000, 1, 1, -1];
+            return [
+              index,
+              playing ? 1 : 0,
+              0,
+              45000,
+              199000,
+              1,
+              1,
+              -1,
+              0,
+              0,
+              1 - index,
+              1 - index,
+            ];
+          case 'toggle':
+            playing = !playing;
+            return null;
+          case 'step':
+            index = 1 - index;
+            return null;
           case 'cover':
             return [pixel, style, 'id:7'];
           case 'regenerate':
@@ -684,6 +705,23 @@ void main() {
         expect(download.width, greaterThanOrEqualTo(48));
         expect(play.bottom, closeTo(876, 1));
       }
+      expect(
+        tester.getCenter(find.byTooltip('Об этой обложке')).dy,
+        closeTo(tester.getCenter(find.text('Сейчас играет')).dy, 1),
+      );
+      expect(
+        tester.getBottomLeft(find.byTooltip('Скачать в Загрузки')).dy,
+        lessThanOrEqualTo(tester.getTopLeft(find.byType(Slider)).dy),
+      );
+      await tester.tap(find.byTooltip('Пауза'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TrackArt), findsNWidgets(3));
+      await tester.tap(find.byTooltip('Следующий'));
+      await tester.pumpAndSettle();
+      expect(find.text('Листья'), findsOneWidget);
+      await tester.tap(find.byTooltip('Играть'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TrackArt), findsOneWidget);
       await tester.tap(find.byTooltip('Об этой обложке'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Понятно'));

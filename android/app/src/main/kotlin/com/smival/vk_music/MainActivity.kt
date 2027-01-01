@@ -16,6 +16,7 @@ class MainActivity : FlutterActivity() {
     private val io=Executors.newSingleThreadExecutor()
     private val syncWorker=Executors.newSingleThreadExecutor()
     private var advances=0
+    private var pauseAfterSelection = false
     private val snapshot by lazy { AtomicFile(File(filesDir,"tracks.json")) }
     private var queue=listOf<Song>()
     private var library=listOf<Song>()
@@ -343,10 +344,17 @@ class MainActivity : FlutterActivity() {
                     "stopBatch"->{batch?.stop();result.success(null)}
                     "state"->{
                         val p=player?.takeUnless{announcing || loading || lastError!=0}
+                        val paused = !announcing && lastError == 0 &&
+                            (pauseAfterSelection || (started && p?.playWhenReady == false))
+                        val rows = if (paused) playbackRows() else emptyList()
+                        fun neighbor(direction: Int): Int {
+                            if (rows.size < 2) return -1
+                            return order.step(rows, active, direction)?.takeUnless { it == active } ?: -1
+                        }
                         val saved=queue.getOrNull(active)?.let { store.find(it)!=null } == true
                         result.success(listOf(active,if(player?.playWhenReady==true)1 else 0,if(announcing)0 else lastError,
                             p?.currentPosition?:0L,(p?.duration?:0L).coerceAtLeast(0L),
-                            if(p?.isCurrentMediaItemSeekable==true)1 else 0,if(saved)1 else 0,progress,p?.bufferedPosition?:0L,advances))
+                            if(p?.isCurrentMediaItemSeekable==true)1 else 0,if(saved)1 else 0,progress,p?.bufferedPosition?:0L,advances,neighbor(-1),neighbor(1)))
                     }
                     "seek"->{
                         val args=call.arguments as List<*>
@@ -599,6 +607,11 @@ class MainActivity : FlutterActivity() {
         afterSync=null
         action?.invoke()
     }
+    private fun playbackRows() = when {
+        playCached -> cachedRows
+        !synced -> library.indices.filter { store.find(library[it]) != null }
+        else -> library.indices.toList()
+    }
     private var selection=0
     private fun advance(direction:Int=1, ended:Boolean=false, broken:Boolean=false){
         if(active<0)return
@@ -611,18 +624,15 @@ class MainActivity : FlutterActivity() {
             }
         }
         afterSync=null
-        val rows=when {
-            playCached -> cachedRows
-            !synced -> library.indices.filter{store.find(library[it])!=null}
-            else -> library.indices.toList()
-        }
+        val rows=playbackRows()
         val next=order.step(rows,active,direction,ended,broken)
         if(next==null){
             stop()
             PlaybackService.controls?.invokeMethod("queueStopped",null)
         }else {
             advances++
-            select(next,null)
+            val paused = !ended && !broken && (pauseAfterSelection || (started && player?.playWhenReady == false))
+            select(next,null,paused=paused)
         }
     }
 
@@ -637,7 +647,7 @@ class MainActivity : FlutterActivity() {
         start(i)
     }
 
-    private fun select(i:Int,result:MethodChannel.Result?,offset:Long=0,early:Boolean=false){
+    private fun select(i:Int,result:MethodChannel.Result?,offset:Long=0,early:Boolean=false,paused:Boolean=false){
         val track=queue.getOrNull(i)
         if(track==null){
             result?.error("STALE",null,null)
@@ -648,6 +658,7 @@ class MainActivity : FlutterActivity() {
             return
         }
         val ticket=++selection
+        pauseAfterSelection=paused
         remember()
         started=false
         loading=true
@@ -720,6 +731,7 @@ class MainActivity : FlutterActivity() {
                     handler.removeCallbacks(checkpoint)
                     if(announcing || loading)return
                     if(isPlaying){
+                        pauseAfterSelection=false
                         started=true
                         order.playing()
                         handler.post(checkpoint)
@@ -763,7 +775,7 @@ class MainActivity : FlutterActivity() {
         }else p.setMediaItem(t.media())
         if(offset>0 && (t.seconds<=0 || offset<t.seconds*1000L))p.seekTo(offset)
         p.prepare()
-        p.play()
+        if (pauseAfterSelection && !announcing) p.pause() else p.play()
     }
     private fun updateSession(){
         val t=queue.getOrNull(active) ?:return
@@ -786,6 +798,7 @@ class MainActivity : FlutterActivity() {
         started=false
         loading=false
         playCached=false
+        pauseAfterSelection=false
         order.reset()
         active=-1
         PlaybackService.artwork=null
