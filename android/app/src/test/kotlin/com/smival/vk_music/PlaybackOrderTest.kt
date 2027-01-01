@@ -31,6 +31,15 @@ class PlaybackOrderTest {
         assertNotEquals(0,next)
         assertEquals(0,order.step(rows,next,-1))
     }
+    @Test fun shuffleRetracesBothDirectionsAcrossWrap() {
+        order.mode = Mode.SHUFFLE
+        val path = mutableListOf(rows.first())
+        repeat(rows.size) { path.add(order.step(rows, path.last())!!) }
+        assertEquals(rows.first(), path.last())
+        assertEquals(rows.toSet(), path.dropLast(1).toSet())
+        for (i in path.lastIndex downTo 1) assertEquals(path[i-1], order.step(rows, path[i], -1))
+        for (i in 1..path.lastIndex) assertEquals(path[i], order.step(rows, path[i-1]))
+    }
     @Test fun stopOnFailure() {
         order.mode=Mode.ONE
         assertEquals(3,order.step(rows,3,ended=true))

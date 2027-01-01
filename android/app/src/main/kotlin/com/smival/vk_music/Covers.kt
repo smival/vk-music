@@ -50,7 +50,12 @@ internal class Covers(context:Context) {
             val file=AtomicFile(File(dir,"$id.jpg"))
             val rev=synchronized(this){version}
             val local=runCatching{file.readFully()}.getOrNull()
-            if(local!=null)return@synchronized local
+            if (local != null) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(local, 0, local.size, bounds)
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) return@synchronized local
+                file.delete()
+            }
             if(!network || song.covers.isEmpty() || (errors[id] ?: 0)>System.currentTimeMillis())return@synchronized null
             val image=song.covers.firstNotNullOfOrNull { runCatching{fetch(it)}.getOrNull() }
             if(image==null){

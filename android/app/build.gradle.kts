@@ -50,6 +50,20 @@ flutter {
     source = "../.."
 }
 
+// Keep Flutter's standard APK path for tooling and a versioned copy for installation.
+val versionedApk = tasks.register<Copy>("copyVersionedDevReleaseApk") {
+    dependsOn("packageDevRelease")
+    from(layout.buildDirectory.file("outputs/apk/dev/release/app-dev-release.apk"))
+    into(layout.buildDirectory.dir("outputs/install"))
+    val installName = "vk-music-${flutter.versionName}.apk"
+    inputs.property("installName", installName)
+    rename { installName }
+}
+
+tasks.matching { it.name == "assembleDevRelease" }.configureEach {
+    dependsOn(versionedApk)
+}
+
 dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

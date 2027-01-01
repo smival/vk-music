@@ -58,6 +58,11 @@ internal class OfflineStore private constructor(context: Context) {
         return rows + entries.filterNot { it in used }
     }
     fun bytes() = cache.cacheSpace
+    fun exportSource(cached: Boolean) = if (cached) {
+        CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(null)
+            .setCacheWriteDataSinkFactory(null)
+    } else DefaultHttpDataSource.Factory()
+
     fun source(t: Song) = DefaultMediaSourceFactory(CacheDataSource.Factory().setCache(cache)
         .setUpstreamDataSourceFactory(null).setCacheWriteDataSinkFactory(null)).createMediaSource(t.media())
 

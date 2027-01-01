@@ -40,6 +40,34 @@ void main() {
     expect(find.text('Тест MP3 с Mac'), findsOneWidget);
   });
 
+  testWidgets(
+    'Баннер входа закрывается крестиком и свайпом без перехода к плееру',
+    (tester) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+        if (call.method == 'sync') throw PlatformException(code: 'SESSION');
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+      await tester.pumpWidget(const MaterialApp(home: Music()));
+      final message = find.textContaining('ВК не подтвердил вход');
+      for (final dx in [0.0, -650.0, 650.0]) {
+        await tester.tap(find.text('Загрузить мою музыку'));
+        await tester.pumpAndSettle();
+        expect(message, findsOneWidget);
+        if (dx == 0) {
+          await tester.tap(find.byTooltip('Закрыть сообщение'));
+        } else {
+          await tester.drag(message, Offset(dx, 0));
+        }
+        await tester.pumpAndSettle();
+        expect(message, findsNothing);
+        expect(find.text('Загрузить мою музыку'), findsOneWidget);
+      }
+    },
+  );
+
   testWidgets('Сбой обновления не очищает последний удачный список', (
     tester,
   ) async {
@@ -338,6 +366,11 @@ void main() {
     );
     await tester.tap(find.byType(PopupMenuButton<String>));
     await tester.pumpAndSettle();
+    final settingsIcon = find.byIcon(Icons.settings_outlined);
+    final darkIconColor = tester.widget<Icon>(settingsIcon).color;
+    expect(find.byIcon(Icons.logout), findsOneWidget);
+    expect(find.text('Большой плеер'), findsNothing);
+    expect(find.text('Тест MP3 с Mac'), findsNothing);
     await tester.tap(find.text('Настройки'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Тёмная тема'));
@@ -352,6 +385,7 @@ void main() {
     expect(find.text('First'), findsOneWidget);
     await tester.tap(find.byType(PopupMenuButton<String>));
     await tester.pumpAndSettle();
+    expect(tester.widget<Icon>(settingsIcon).color, isNot(darkIconColor));
     await tester.tap(find.text('Статистика'));
     await tester.pumpAndSettle();
     expect(find.text('Обложки доступны · 1 из 2'), findsOneWidget);
@@ -569,6 +603,86 @@ void main() {
       await tester.pumpAndSettle();
       expect(pos.pixels, closeTo(9 * height, 0.01));
       await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Поиск, большой плеер и подтверждение смены только для локальной обложки',
+    (tester) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var style = 3;
+      var changes = 0;
+      final pixel = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==',
+      );
+      messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+        switch (call.method) {
+          case 'cached':
+            return '[[1,"Океан","Прибой","3:19","7",""],[2,"Лес","Листья","3:19","8",""]]';
+          case 'state':
+            return [0, 1, 0, 45000, 199000, 1, 1, -1];
+          case 'cover':
+            return [pixel, style, 'id:7'];
+          case 'regenerate':
+            expect(call.arguments, ['id:7', 3]);
+            changes++;
+            style = 1;
+            return true;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+      await tester.pumpWidget(const MaterialApp(home: Music()));
+      await tester.tap(find.byTooltip('Кеш ВК'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Поиск'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'ОКЕ');
+      await tester.pumpAndSettle();
+      expect(find.text('Листья'), findsNothing);
+      await tester.tap(find.text('Прибой'));
+      await tester.pumpAndSettle();
+      await tester.fling(find.byType(PageView), const Offset(-650, 0), 1500);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Скачать в Загрузки'), findsOneWidget);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      for (final width in [320.0, 412.0]) {
+        await tester.binding.setSurfaceSize(Size(width, 900));
+        await tester.pumpAndSettle();
+        final play = tester.getRect(find.byTooltip('Пауза'));
+        final next = tester.getRect(find.byTooltip('Следующий'));
+        final download = tester.getRect(find.byTooltip('Скачать в Загрузки'));
+        expect(play.width, greaterThan(next.width));
+        expect(next.width, greaterThan(download.width));
+        expect(download.width, greaterThanOrEqualTo(48));
+        expect(play.bottom, closeTo(876, 1));
+      }
+      await tester.tap(find.byTooltip('Об этой обложке'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Понятно'));
+      await tester.pumpAndSettle();
+      for (final action in ['Отмена', 'Сгенерировать']) {
+        await tester.longPress(find.byType(TrackArt).last);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Хребты'), findsOneWidget);
+        await tester.tap(find.text(action));
+        await tester.pumpAndSettle();
+        expect(changes, action == 'Отмена' ? 0 : 1);
+      }
+      await tester.longPress(find.byType(TrackArt).last);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Спектр'), findsOneWidget);
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      style = -1;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: TrackArt(index: 0, size: 220, onChanged: () {})),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Об этой обложке'), findsNothing);
     },
   );
 }

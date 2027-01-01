@@ -125,7 +125,35 @@ class _MusicState extends State<Music> {
   List<Track> tracks = [];
   int libraryCount = 0;
   List<int> cachedRows = [];
-  int get visibleCount => cachedOnly ? cachedRows.length : libraryCount;
+  final pages = PageController();
+  final search = TextEditingController();
+  bool searching = false;
+  bool showingPlayer = false;
+  bool exporting = false;
+  int? exportPercent;
+  int get sourceCount => cachedOnly ? cachedRows.length : libraryCount;
+  List<int> get visibleRows {
+    final query = search.text.trim().toLowerCase();
+    final indices = cachedOnly
+        ? cachedRows
+        : List.generate(libraryCount, (i) => i);
+    if (query.isEmpty) return indices;
+    return indices.where((i) {
+      final t = tracks[i];
+      return t.title.toLowerCase().contains(query) ||
+          t.artist.toLowerCase().contains(query);
+    }).toList();
+  }
+
+  void openPage(int index) {
+    FocusScope.of(context).unfocus();
+    pages.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
   void setLibrary(List<Track> rows) {
     tracks = rows;
     libraryCount = rows.length;
@@ -146,6 +174,7 @@ class _MusicState extends State<Music> {
   }
 
   Future<void> reveal() async {
+    if (!visibleRows.contains(current)) setState(search.clear);
     if ((cachedOnly && !cachedRows.contains(current)) ||
         (!cachedOnly && current >= libraryCount)) {
       await offline();
@@ -153,7 +182,7 @@ class _MusicState extends State<Music> {
     if (!mounted) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !listScroll.hasClients) return;
-      final row = cachedOnly ? cachedRows.indexOf(current) : current;
+      final row = visibleRows.indexOf(current);
       if (row < 0) return;
       final pos = listScroll.position;
       final top = (row + 0.5) * rowHeight - pos.viewportDimension / 2;
@@ -304,7 +333,13 @@ class _MusicState extends State<Music> {
         downloads[number] = percent;
       }
     });
-    if (!starting || !mayScroll || playing || cachedOnly) return;
+    if (!starting ||
+        !mayScroll ||
+        playing ||
+        cachedOnly ||
+        search.text.isNotEmpty) {
+      return;
+    }
     // Coalesce simultaneous starts. Progress and completion never move the list.
     pendingScroll = number;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -486,6 +521,10 @@ class _MusicState extends State<Music> {
   void initState() {
     super.initState();
     mediaChannel.setMethodCallHandler((call) async {
+      if (call.method == 'fileProgress' && mounted) {
+        setState(() => exportPercent = call.arguments as int);
+        return;
+      }
       if (call.method == 'sourceStatus') {
         final args = call.arguments as List;
         if (mounted) {
@@ -576,8 +615,8 @@ class _MusicState extends State<Music> {
   void followQueue(int index) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || current != index || !listScroll.hasClients) return;
-      final row = cachedOnly ? cachedRows.indexOf(index) : index;
-      if (row < 0 || row >= visibleCount) return;
+      final row = visibleRows.indexOf(index);
+      if (row < 0) return;
       final pos = listScroll.position;
       final top = row * rowHeight;
       final bottom = top + rowHeight;
@@ -602,6 +641,8 @@ class _MusicState extends State<Music> {
     mediaChannel.setMethodCallHandler(null);
     timer?.cancel();
     batchTimer?.cancel();
+    pages.dispose();
+    search.dispose();
     listScroll.dispose();
     super.dispose();
   }
@@ -718,6 +759,8 @@ class _MusicState extends State<Music> {
     if (mounted) {
       setState(() {
         cachedOnly = false;
+        search.clear();
+        searching = false;
         setLibrary([]);
         showBatch = false;
         unavailable.clear();
@@ -968,11 +1011,62 @@ class _MusicState extends State<Music> {
     );
   }
 
+  PopupMenuItem<String> menuItem(
+    String value,
+    IconData icon,
+    String label, {
+    bool enabled = true,
+  }) {
+    return PopupMenuItem<String>(
+      value: value,
+      enabled: enabled,
+      child: Row(
+        children: [
+          Icon(
+            icon,
+            size: 22,
+            color: enabled
+                ? Theme.of(context).colorScheme.onSurface
+                : Theme.of(context).disabledColor,
+          ),
+          const SizedBox(width: 12),
+          Flexible(child: Text(label)),
+        ],
+      ),
+    );
+  }
+
+  Widget statusBanner(String text) {
+    void close() {
+      if (status == text) setState(() => status = '');
+    }
+
+    return Dismissible(
+      key: ValueKey(text),
+      direction: DismissDirection.horizontal,
+      onDismissed: (_) => close(),
+      child: Padding(
+        padding: const EdgeInsets.only(left: 12, right: 4, top: 4, bottom: 4),
+        child: Row(
+          children: [
+            Expanded(child: Text(text)),
+            IconButton(
+              tooltip: 'Закрыть сообщение',
+              onPressed: close,
+              icon: const Icon(Icons.close),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = login;
+    final rows = visibleRows;
     final active = current >= 0 && current < tracks.length;
-    return Scaffold(
+    final library = Scaffold(
       appBar: AppBar(
         title: Text(
           c != null
@@ -982,6 +1076,15 @@ class _MusicState extends State<Music> {
               : 'Моя музыка',
         ),
         actions: [
+          if (c == null && sourceCount > 0)
+            IconButton(
+              tooltip: 'Поиск',
+              icon: Icon(searching ? Icons.search_off : Icons.search),
+              onPressed: () => setState(() {
+                searching = !searching;
+                search.clear();
+              }),
+            ),
           IconButton(
             tooltip: 'Журнал',
             icon: const Icon(Icons.article_outlined),
@@ -1022,41 +1125,35 @@ class _MusicState extends State<Music> {
                 if (choice == 'login') authorize();
                 if (choice == 'desktop') authorize(desktop: true);
                 if (choice == 'logout') logout();
-                if (choice == 'mac') {
-                  run(() => mediaChannel.invokeMethod<void>('nativePlayer'));
-                }
               },
               itemBuilder: (_) => [
-                const PopupMenuItem(
-                  value: 'settings',
-                  child: Text('Настройки'),
+                menuItem('settings', Icons.settings_outlined, 'Настройки'),
+                menuItem(
+                  'exportLibrary',
+                  Icons.description_outlined,
+                  'Сохранить список TXT',
                 ),
-                const PopupMenuItem(
-                  value: 'exportLibrary',
-                  child: Text('Сохранить список TXT'),
-                ),
-                const PopupMenuItem(value: 'stats', child: Text('Статистика')),
+                menuItem('stats', Icons.bar_chart_rounded, 'Статистика'),
                 if (cachedOnly)
-                  PopupMenuItem(
+                  menuItem(
+                    'clear',
+                    Icons.delete_outline,
+                    'Очистить кеш',
                     enabled: !saving && !batch,
-                    value: "clear",
-                    child: const Text("Очистить кеш"),
                   ),
-                PopupMenuItem(
+                menuItem(
+                  'login',
+                  Icons.login,
+                  'Войти через ВК',
                   enabled: !batch,
-                  value: 'login',
-                  child: Text('Войти через ВК'),
                 ),
-                PopupMenuItem(
+                menuItem(
+                  'desktop',
+                  Icons.computer,
+                  'Вход для компьютера',
                   enabled: !batch,
-                  value: 'desktop',
-                  child: const Text('Вход для компьютера'),
                 ),
-                PopupMenuItem(value: 'mac', child: Text('Тест MP3 с Mac')),
-                PopupMenuItem(
-                  value: 'logout',
-                  child: Text('Выйти на устройстве'),
-                ),
+                menuItem('logout', Icons.logout, 'Выйти на устройстве'),
               ],
             ),
         ],
@@ -1070,8 +1167,7 @@ class _MusicState extends State<Music> {
               LinearProgressIndicator(
                 value: progress > 0 ? progress / 100 : null,
               ),
-            if (status.isNotEmpty)
-              Padding(padding: const EdgeInsets.all(12), child: Text(status)),
+            if (status.isNotEmpty) statusBanner(status),
             if (c != null) ...[
               FilledButton(
                 onPressed: busy ? null : sync,
@@ -1079,7 +1175,7 @@ class _MusicState extends State<Music> {
               ),
               Expanded(child: WebViewWidget(controller: c)),
             ] else ...[
-              if (visibleCount == 0)
+              if (sourceCount == 0)
                 Expanded(
                   child: Center(
                     child: Column(
@@ -1116,7 +1212,7 @@ class _MusicState extends State<Music> {
                 )
               else ...[
                 ListTile(
-                  title: Text('Треков · $visibleCount'),
+                  title: Text('Треков · ${rows.length}'),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 12),
                   trailing: cachedOnly
                       ? TextButton(
@@ -1141,176 +1237,202 @@ class _MusicState extends State<Music> {
                           ],
                         ),
                 ),
-                Expanded(
-                  key: const ValueKey('libraryViewport'),
-                  child: ListView.builder(
-                    key: const PageStorageKey('libraryTracks'),
-                    controller: listScroll,
-                    itemExtent: rowHeight,
-                    itemCount: visibleCount,
-                    itemBuilder: (_, row) {
-                      final i = cachedOnly ? cachedRows[row] : row;
-                      final t = tracks[i];
-                      final percent = cachedOnly ? null : downloads[t.index];
-                      final theme = Theme.of(context);
-                      final colors = theme.colorScheme;
-                      final selected = i == current;
-                      final noStream =
-                          !cachedOnly &&
-                          !local.contains(t.index) &&
-                          unavailable.contains(t.index);
-                      final side =
-                          rowHeight -
-                          1 / MediaQuery.devicePixelRatioOf(context);
-                      final muted = colors.onSurfaceVariant;
-                      return Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          Material(
-                            color: selected
-                                ? colors.primaryContainer.withValues(alpha: .50)
-                                : Colors.transparent,
-                            child: InkWell(
-                              onTap: busy ? null : () => select(i),
-                              onLongPress: () => details(i),
-                              child: Semantics(
-                                selected: selected,
-                                child: Row(
-                                  children: [
-                                    Align(
-                                      alignment: Alignment.topLeft,
-                                      child: Opacity(
-                                        opacity: noStream ? 0.42 : 1,
-                                        child: art(i, side, square: true),
+                if (searching)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: TextField(
+                      controller: search,
+                      autofocus: pages.hasClients && pages.page == 0,
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        hintText: 'Название или исполнитель',
+                        suffixIcon: IconButton(
+                          tooltip: 'Очистить поиск',
+                          onPressed: () => setState(search.clear),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (rows.isEmpty)
+                  const Expanded(
+                    child: Center(child: Text('Ничего не найдено')),
+                  )
+                else
+                  Expanded(
+                    key: const ValueKey('libraryViewport'),
+                    child: ListView.builder(
+                      key: const PageStorageKey('libraryTracks'),
+                      controller: listScroll,
+                      itemExtent: rowHeight,
+                      itemCount: rows.length,
+                      itemBuilder: (_, row) {
+                        final i = rows[row];
+                        final t = tracks[i];
+                        final percent = cachedOnly ? null : downloads[t.index];
+                        final theme = Theme.of(context);
+                        final colors = theme.colorScheme;
+                        final selected = i == current;
+                        final noStream =
+                            !cachedOnly &&
+                            !local.contains(t.index) &&
+                            unavailable.contains(t.index);
+                        final side =
+                            rowHeight -
+                            1 / MediaQuery.devicePixelRatioOf(context);
+                        final muted = colors.onSurfaceVariant;
+                        return Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Material(
+                              color: selected
+                                  ? colors.primaryContainer.withValues(
+                                      alpha: .50,
+                                    )
+                                  : Colors.transparent,
+                              child: InkWell(
+                                onTap: busy ? null : () => select(i),
+                                onLongPress: () => details(i),
+                                child: Semantics(
+                                  selected: selected,
+                                  child: Row(
+                                    children: [
+                                      Align(
+                                        alignment: Alignment.topLeft,
+                                        child: Opacity(
+                                          opacity: noStream ? 0.42 : 1,
+                                          child: art(i, side, square: true),
+                                        ),
                                       ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            t.title,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.w600,
-                                              fontSize: 16,
-                                              height: 1.3,
-                                              color: selected
-                                                  ? colors.primary
-                                                  : colors.onSurface,
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              t.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w600,
+                                                fontSize: 16,
+                                                height: 1.3,
+                                                color: selected
+                                                    ? colors.primary
+                                                    : colors.onSurface,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              t.artist,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 14,
+                                                height: 1.3,
+                                                color: muted,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      if (cachedOnly || local.contains(t.index))
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            right: 8,
+                                          ),
+                                          child: Icon(
+                                            Icons.check,
+                                            size: 16,
+                                            color: muted,
+                                            semanticLabel: 'В кеше',
+                                          ),
+                                        )
+                                      else if (noStream)
+                                        const Padding(
+                                          padding: EdgeInsets.only(right: 8),
+                                          child: Tooltip(
+                                            message: "Нет доступного потока",
+                                            child: Icon(
+                                              Icons.close,
+                                              size: 19,
+                                              color: Color(0xffffbd24),
+                                              semanticLabel: "Нет потока",
                                             ),
                                           ),
-                                          const SizedBox(height: 3),
-                                          Text(
-                                            t.artist,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
+                                        )
+                                      else if (percent != null && percent >= 0)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            right: 8,
+                                          ),
+                                          child: Text(
+                                            '$percent%',
                                             style: TextStyle(
-                                              fontSize: 14,
+                                              fontSize: 12,
+                                              color: colors.primary,
+                                            ),
+                                          ),
+                                        ),
+                                      Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.end,
+                                        children: [
+                                          Text(
+                                            '#${t.index}',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              height: 1.3,
+                                              fontWeight: FontWeight.w600,
+                                              color: selected
+                                                  ? colors.primary
+                                                  : muted,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            t.duration.isEmpty
+                                                ? '—'
+                                                : t.duration,
+                                            style: TextStyle(
+                                              fontSize: 13,
                                               height: 1.3,
                                               color: muted,
                                             ),
                                           ),
                                         ],
                                       ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    if (cachedOnly || local.contains(t.index))
-                                      Padding(
-                                        padding: const EdgeInsets.only(
-                                          right: 8,
-                                        ),
-                                        child: Icon(
-                                          Icons.check,
-                                          size: 16,
-                                          color: muted,
-                                          semanticLabel: 'В кеше',
-                                        ),
-                                      )
-                                    else if (noStream)
-                                      const Padding(
-                                        padding: EdgeInsets.only(right: 8),
-                                        child: Tooltip(
-                                          message: "Нет доступного потока",
-                                          child: Icon(
-                                            Icons.close,
-                                            size: 19,
-                                            color: Color(0xffffbd24),
-                                            semanticLabel: "Нет потока",
-                                          ),
-                                        ),
-                                      )
-                                    else if (percent != null && percent >= 0)
-                                      Padding(
-                                        padding: const EdgeInsets.only(
-                                          right: 8,
-                                        ),
-                                        child: Text(
-                                          '$percent%',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: colors.primary,
-                                          ),
-                                        ),
-                                      ),
-                                    Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.end,
-                                      children: [
-                                        Text(
-                                          '#${t.index}',
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            height: 1.3,
-                                            fontWeight: FontWeight.w600,
-                                            color: selected
-                                                ? colors.primary
-                                                : muted,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          t.duration.isEmpty ? '—' : t.duration,
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            height: 1.3,
-                                            color: muted,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(width: 12),
-                                  ],
+                                      const SizedBox(width: 12),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          if (percent != null)
-                            Positioned(
-                              left: side + 12,
-                              right: 12,
-                              bottom: 3,
-                              child: IgnorePointer(
-                                child: LinearProgressIndicator(
-                                  key: ValueKey('cache-${t.index}'),
-                                  semanticsLabel:
-                                      'Сохранение трека №${t.index}',
-                                  value: percent < 0 ? null : percent / 100,
-                                  minHeight: 4,
-                                  borderRadius: BorderRadius.circular(2),
+                            if (percent != null)
+                              Positioned(
+                                left: side + 12,
+                                right: 12,
+                                bottom: 3,
+                                child: IgnorePointer(
+                                  child: LinearProgressIndicator(
+                                    key: ValueKey('cache-${t.index}'),
+                                    semanticsLabel:
+                                        'Сохранение трека №${t.index}',
+                                    value: percent < 0 ? null : percent / 100,
+                                    minHeight: 4,
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
                                 ),
                               ),
-                            ),
-                        ],
-                      );
-                    },
+                          ],
+                        );
+                      },
+                    ),
                   ),
-                ),
               ],
               if (active)
                 Material(
@@ -1438,6 +1560,243 @@ class _MusicState extends State<Music> {
         ),
       ),
     );
+    return PopScope(
+      canPop: !showingPlayer,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && showingPlayer) openPage(0);
+      },
+      child: PageView(
+        controller: pages,
+        physics: c == null ? null : const NeverScrollableScrollPhysics(),
+        onPageChanged: (page) {
+          FocusScope.of(context).unfocus();
+          setState(() => showingPlayer = page == 1);
+        },
+        children: [library, fullPlayer(active)],
+      ),
+    );
+  }
+
+  Future<void> exportTrack() async {
+    if (exporting) return;
+    setState(() {
+      exporting = true;
+      exportPercent = null;
+    });
+    try {
+      final name = await mediaChannel.invokeMethod<String>(
+        'downloadFile',
+        current,
+      );
+      if (mounted && name != null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Загрузки · $name')));
+      }
+    } on PlatformException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message ?? 'Не удалось скачать трек')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => exporting = false);
+    }
+  }
+
+  Widget fullPlayer(bool active) {
+    final track = active ? tracks[current] : null;
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          tooltip: 'К списку',
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () => openPage(0),
+        ),
+        title: const Text('Сейчас играет'),
+        centerTitle: true,
+      ),
+      body: SafeArea(
+        child: track == null
+            ? const Center(child: Text('Выберите трек в списке'))
+            : LayoutBuilder(
+                builder: (context, box) {
+                  final available = box.maxWidth - 32;
+                  final playSize = ((available - 96) * .39).clamp(64.0, 104.0);
+                  final skipSize = ((available - 96 - playSize) / 2).clamp(
+                    48.0,
+                    80.0,
+                  );
+                  final edge = (box.maxHeight - playSize - 208)
+                      .clamp(140.0, 520.0)
+                      .clamp(0.0, box.maxWidth - 40);
+                  final skipStyle = IconButton.styleFrom(
+                    fixedSize: Size.square(skipSize),
+                    padding: EdgeInsets.zero,
+                    iconSize: skipSize * .76,
+                    foregroundColor: colors.onSurface,
+                  );
+                  final secondaryStyle = IconButton.styleFrom(
+                    fixedSize: const Size.square(48),
+                    iconSize: 24,
+                    foregroundColor: colors.onSurfaceVariant,
+                  );
+                  return SingleChildScrollView(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: box.maxHeight),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            TrackArt(
+                              key: ValueKey((revision, current, track.id)),
+                              index: current,
+                              size: edge,
+                              onChanged: () => setState(() => revision++),
+                            ),
+                            Column(
+                              children: [
+                                const SizedBox(height: 16),
+                                InkWell(
+                                  onTap: () => details(current),
+                                  child: Text(
+                                    track.title,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .headlineSmall
+                                        ?.copyWith(fontWeight: FontWeight.bold),
+                                    textAlign: TextAlign.center,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                Text(
+                                  track.artist,
+                                  style: TextStyle(
+                                    color: colors.onSurfaceVariant,
+                                    fontSize: 17,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                            Column(
+                              children: [
+                                const SizedBox(height: 12),
+                                Slider(
+                                  max: duration > 0 ? duration.toDouble() : 1,
+                                  value: (dragging ?? position.toDouble())
+                                      .clamp(
+                                        0.0,
+                                        duration > 0
+                                            ? duration.toDouble()
+                                            : 1.0,
+                                      ),
+                                  onChanged: seekable
+                                      ? (v) => setState(() => dragging = v)
+                                      : null,
+                                  onChangeEnd: seekable ? seek : null,
+                                ),
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(clock(dragging?.round() ?? position)),
+                                    Text(clock(duration)),
+                                  ],
+                                ),
+                              ],
+                            ),
+                            Column(
+                              children: [
+                                const SizedBox(height: 14),
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    IconButton(
+                                      tooltip: const [
+                                        'По кругу',
+                                        'В случайном порядке',
+                                        'Повторять трек',
+                                      ][playbackMode],
+                                      style: secondaryStyle,
+                                      onPressed: mode,
+                                      icon: Icon(
+                                        const [
+                                          Icons.repeat,
+                                          Icons.shuffle,
+                                          Icons.repeat_one,
+                                        ][playbackMode],
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Предыдущий',
+                                      style: skipStyle,
+                                      onPressed: () => control(-1),
+                                      icon: const Icon(
+                                        Icons.skip_previous_rounded,
+                                      ),
+                                    ),
+                                    IconButton.filled(
+                                      tooltip: playing ? 'Пауза' : 'Играть',
+                                      style: IconButton.styleFrom(
+                                        fixedSize: Size.square(playSize),
+                                        shape: const CircleBorder(),
+                                        padding: EdgeInsets.zero,
+                                      ),
+                                      onPressed: () => control(),
+                                      icon: Icon(
+                                        playing
+                                            ? Icons.pause_rounded
+                                            : Icons.play_arrow_rounded,
+                                        size: playSize * .69,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Следующий',
+                                      style: skipStyle,
+                                      onPressed: () => control(1),
+                                      icon: const Icon(Icons.skip_next_rounded),
+                                    ),
+                                    IconButton(
+                                      style: secondaryStyle,
+                                      tooltip: exporting
+                                          ? 'Отменить скачивание'
+                                          : 'Скачать в Загрузки',
+                                      onPressed: exporting
+                                          ? () =>
+                                                mediaChannel.invokeMethod<void>(
+                                                  'cancelFile',
+                                                )
+                                          : exportTrack,
+                                      icon: Icon(
+                                        exporting
+                                            ? Icons.cancel_outlined
+                                            : Icons.file_download_outlined,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (exporting)
+                                  LinearProgressIndicator(
+                                    value: exportPercent == null
+                                        ? null
+                                        : exportPercent! / 100,
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+      ),
+    );
   }
 }
 
@@ -1446,20 +1805,58 @@ class TrackArt extends StatefulWidget {
     required this.index,
     required this.size,
     this.square = false,
+    this.onChanged,
     super.key,
   });
   final int index;
   final double size;
   final bool square;
+  final VoidCallback? onChanged;
   @override
   State<TrackArt> createState() => _TrackArtState();
 }
 
 class _TrackArtState extends State<TrackArt> {
-  late final Future<Uint8List?> image = mediaChannel.invokeMethod<Uint8List>(
-    'cover',
+  late final image = mediaChannel.invokeListMethod<dynamic>('cover', [
     widget.index,
-  );
+    widget.onChanged != null,
+  ]);
+
+  Future<void> regenerate(int style, String key) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Сменить обложку?'),
+        content: Text(
+          'Следующий стиль — ${const ['Хребты', 'Спектр', 'Мозаика'][style % 3]}.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Сгенерировать'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    try {
+      final changed = await mediaChannel.invokeMethod<bool>('regenerate', [
+        key,
+        style,
+      ]);
+      if (mounted && changed == true) widget.onChanged?.call();
+    } on PlatformException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Не удалось обновить обложку')),
+        );
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1480,16 +1877,54 @@ class _TrackArtState extends State<TrackArt> {
         borderRadius: widget.square
             ? BorderRadius.zero
             : BorderRadius.circular(widget.size * .15),
-        child: FutureBuilder<Uint8List?>(
+        child: FutureBuilder<List<dynamic>?>(
           future: image,
           builder: (context, snapshot) {
             final data = snapshot.data;
             if (data == null) return fallback;
-            return Image.memory(
-              data,
+            final cover = Image.memory(
+              data[0] as Uint8List,
               fit: BoxFit.cover,
               excludeFromSemantics: true,
               errorBuilder: (_, error, stack) => fallback,
+            );
+            final style = data[1] as int;
+            if (style < 0 || widget.onChanged == null) return cover;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                GestureDetector(
+                  onLongPress: () => regenerate(style, data[2] as String),
+                  child: cover,
+                ),
+                Positioned(
+                  top: 10,
+                  right: 10,
+                  child: IconButton(
+                    tooltip: 'Об этой обложке',
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black26,
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(Icons.more_horiz),
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('Обложка создана на устройстве'),
+                        content: const Text(
+                          'Исходную обложку найти не удалось. Чтобы создать другую, нажмите и удерживайте обложку, затем подтвердите смену.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: const Text('Понятно'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             );
           },
         ),

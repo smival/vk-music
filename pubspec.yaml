@@ -1,7 +1,7 @@
 name: vk_music
 description: "Experimental VK Music client for Android with offline playback."
 publish_to: 'none'
-version: 0.1.15+15
+version: 0.1.18+18
 
 environment:
   sdk: ^3.13.5

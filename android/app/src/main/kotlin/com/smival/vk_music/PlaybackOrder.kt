@@ -10,12 +10,10 @@ internal class PlaybackOrder(private val random: kotlin.random.Random = kotlin.r
             field = value
         }
     private val failed = mutableSetOf<Int>()
-    private val history = mutableListOf<Int>()
-    private val remaining = mutableSetOf<Int>()
+    private var shuffled = emptyList<Int>()
 
     fun reset() {
-        history.clear()
-        remaining.clear()
+        shuffled = emptyList()
         failed.clear()
     }
 
@@ -33,20 +31,15 @@ internal class PlaybackOrder(private val random: kotlin.random.Random = kotlin.r
             return if (direction < 0) available.lastOrNull { it < current } ?: available.last()
                    else available.firstOrNull { it > current } ?: available.first()
         }
-        if (direction < 0) {
-            while (history.isNotEmpty()) {
-                val prior = history.removeAt(history.lastIndex)
-                if (prior in available) return prior
-            }
+        if (shuffled.size != rows.size || !rows.toSet().containsAll(shuffled)) {
+            shuffled = rows.shuffled(random)
         }
-        remaining.retainAll(available.toSet())
-        remaining.remove(current)
-        if (remaining.isEmpty()) remaining.addAll(available.filter { it != current })
-        if (remaining.isEmpty()) return available.first()
-        if (current !in failed) {
-            history.add(current)
-            if (history.size > rows.size) history.removeAt(0)
+        val start = shuffled.indexOf(current)
+        for (distance in 1..shuffled.size) {
+            val index = Math.floorMod(start + direction * distance, shuffled.size)
+            val candidate = shuffled[index]
+            if (candidate !in failed) return candidate
         }
-        return remaining.random(random).also { remaining.remove(it) }
+        return null
     }
 }
