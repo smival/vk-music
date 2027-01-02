@@ -792,4 +792,207 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
+  for (final width in [320.0, 412.0]) {
+    testWidgets('Длинные поля не сдвигают панель на ширине $width', (
+      tester,
+    ) async {
+      final long = 'Very long text ' * 12;
+      final rows = [
+        ['Artist', 'Title'],
+        ['Artist', long],
+        [long, 'Title'],
+        [long, long],
+      ];
+      var index = 0;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+        if (call.method == 'sync') {
+          return jsonEncode([
+            for (var i = 0; i < rows.length; i++)
+              [i + 1, ...rows[i], '3:00', '$i', ''],
+          ]);
+        }
+        if (call.method == 'state') {
+          return [index, 1, 0, 45000, 180000, 1, 0, -1, 0, index];
+        }
+        if (call.method == 'step') index++;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(Size(width, 840));
+      await tester.pumpWidget(const MaterialApp(home: Music()));
+      await tester.tap(find.text('Загрузить мою музыку'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Title').first);
+      await tester.pumpAndSettle();
+      await tester.fling(find.byType(PageView), const Offset(-300, 0), 1500);
+      await tester.pumpAndSettle();
+      List<Rect> controls() => [
+        tester.getRect(find.byTooltip('Скачать в Загрузки')),
+        tester.getRect(find.byType(Slider)),
+        tester.getRect(find.byTooltip('Пауза')),
+        tester.getRect(find.byTooltip('Следующий')),
+      ];
+      final initial = controls();
+      for (final icon in [Icons.skip_previous, Icons.pause, Icons.skip_next]) {
+        final button = tester.widget<IconButton>(
+          find.widgetWithIcon(IconButton, icon),
+        );
+        expect(
+          button.style!.shape!.resolve({}),
+          const RoundedRectangleBorder(),
+        );
+        expect(
+          button.style!.side?.resolve({})?.width,
+          icon == Icons.pause ? 4.0 : null,
+        );
+      }
+      for (var i = 1; i < rows.length; i++) {
+        await tester.tap(find.byTooltip('Следующий'));
+        await tester.pumpAndSettle();
+        expect(find.text(long), findsNWidgets(i == 3 ? 2 : 1));
+        expect(controls(), initial, reason: 'row $i');
+      }
+    });
+  }
+  testWidgets('Свайп и автопереход двигают обложки в порядке очереди', (
+    tester,
+  ) async {
+    var index = 0, direction = 1;
+    var playing = true;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      switch (call.method) {
+        case 'sync':
+          return '[[1,"Artist","First","3:00","1",""],[2,"B","Second","3:00","2",""],[3,"C","Third","3:00","3",""]]';
+        case 'state':
+          return [
+            index,
+            playing ? 1 : 0,
+            0,
+            45000,
+            180000,
+            1,
+            0,
+            -1,
+            0,
+            index,
+            (index + 2) % 3,
+            (index + 1) % 3,
+            direction,
+          ];
+        case 'swipe':
+          direction = call.arguments as int;
+          index = (index + direction) % 3;
+        case 'toggle':
+          playing = !playing;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(400, 850));
+    await tester.pumpWidget(const MaterialApp(home: Music()));
+    await tester.tap(find.text('Загрузить мою музыку'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('First'));
+    await tester.pumpAndSettle();
+    await tester.fling(find.byType(PageView), const Offset(-320, 0), 1500);
+    await tester.pumpAndSettle();
+    Finder art(int i) =>
+        find.byWidgetPredicate((w) => w is TrackArt && w.index == i);
+    Future<void> transition(int from, int to, int sign) async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 140));
+      expect((tester.getCenter(art(from)).dx - 200) * sign, lessThan(-10));
+      expect((tester.getCenter(art(to)).dx - 200) * sign, greaterThan(10));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(art(to)).dx, closeTo(200, 1));
+      expect(find.byType(TrackArt), findsNWidgets(playing ? 1 : 3));
+    }
+
+    await tester.drag(art(0), const Offset(-130, 0));
+    await transition(0, 1, 1);
+    await tester.drag(art(1), const Offset(130, 0));
+    await transition(1, 0, -1);
+    direction = 1;
+    index = 1;
+    await tester.pump(const Duration(milliseconds: 510));
+    await transition(0, 1, 1);
+    await tester.tap(find.byTooltip('Пауза'));
+    await tester.pumpAndSettle();
+    await tester.drag(art(1), const Offset(-130, 0));
+    await transition(1, 2, 1);
+    expect(find.byTooltip('Играть'), findsOneWidget);
+    await tester.fling(find.text('Third'), const Offset(320, 0), 1500);
+    await tester.pumpAndSettle();
+    expect(find.text('Сейчас играет'), findsNothing);
+  });
+  testWidgets('Отклик трёх кнопок независим и учитывает настройку анимаций', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      if (call.method == 'sync') return '[[1,"Artist","Title","3:00","1",""]]';
+      if (call.method == 'state') return [0, 1, 0, 0, 180000, 1, 0, -1, 0, 0];
+      if (call.method == 'step' || call.method == 'toggle') {
+        calls.add(call.method);
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(400, 850));
+    await tester.pumpWidget(const MaterialApp(home: Music()));
+    await tester.tap(find.text('Загрузить мою музыку'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Title'));
+    await tester.pumpAndSettle();
+    await tester.fling(find.byType(PageView), const Offset(-320, 0), 1500);
+    await tester.pumpAndSettle();
+
+    final buttons = [
+      'Предыдущий',
+      'Пауза',
+      'Следующий',
+    ].map(find.byTooltip).toList();
+    double width(Finder f) =>
+        tester.getTopRight(f).dx - tester.getTopLeft(f).dx;
+    final widths = buttons.map(width).toList();
+    for (final button in buttons) {
+      final i = buttons.indexOf(button);
+      await tester.tap(button);
+      await tester.pump();
+      expect(calls.length, i + 1);
+      await tester.pump(const Duration(milliseconds: 70));
+      expect(width(button), lessThan(widths[i]));
+      for (final other in buttons.where((b) => b != button)) {
+        expect(width(other), widths[buttons.indexOf(other)]);
+      }
+      await tester.pump(const Duration(milliseconds: 110));
+      expect(width(button), greaterThan(widths[i]));
+      await tester.pumpAndSettle();
+      expect(buttons.map(width), widths);
+    }
+    await tester.tap(buttons.last);
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(buttons.last);
+    await tester.pumpAndSettle();
+    expect(calls.length, 5);
+    expect(buttons.map(width), widths);
+
+    final dispatcher = tester.binding.platformDispatcher;
+    addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
+    dispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+      disableAnimations: true,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(buttons.first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 70));
+    expect(calls.length, 6);
+    expect(buttons.map(width), widths);
+  });
 }

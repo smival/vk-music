@@ -258,6 +258,8 @@ class _MusicState extends State<Music> {
   }
 
   int previousArt = -1, nextArt = -1;
+  int artDirection = 1;
+  double artDrag = 0;
   int current = -1;
   int revision = 0;
   Widget art(int i, double size, {bool square = false}) => TrackArt(
@@ -844,6 +846,7 @@ class _MusicState extends State<Music> {
         if (current != state[0]) dragging = null;
         current = state[0];
         playing = state[1] == 1;
+        artDirection = state.length > 12 ? state[12] : 1;
         previousArt = !playing && state.length > 11 ? state[10] : -1;
         nextArt = !playing && state.length > 11 ? state[11] : -1;
         position = state[3];
@@ -883,13 +886,16 @@ class _MusicState extends State<Music> {
     await poll();
   }
 
-  Future<void> control([int? direction]) async {
+  Future<void> control([int? direction, bool swipe = false]) async {
     if (busy && !starting) return;
     try {
       if (direction == null) {
         await mediaChannel.invokeMethod<void>('toggle');
       } else {
-        await mediaChannel.invokeMethod<void>('step', direction);
+        await mediaChannel.invokeMethod<void>(
+          swipe ? 'swipe' : 'step',
+          direction,
+        );
       }
       await monitor();
     } on PlatformException {
@@ -1672,28 +1678,72 @@ class _MusicState extends State<Music> {
     );
     final size = paused ? edge * .83 : edge;
     const motion = Duration(milliseconds: 320);
-    return SizedBox(
-      width: width,
-      height: edge,
-      child: Stack(
-        children: [
-          for (final side in [if (paused) -1, if (paused) 1, 0])
-            positionedCover(
-              side: side,
-              index: side == 0
-                  ? current
-                  : side < 0
-                  ? previousArt
-                  : nextArt,
-              width: width,
-              size: size,
-              edge: edge,
-              motion: motion,
-            ),
-        ],
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragStart: (_) => artDrag = 0,
+      onHorizontalDragUpdate: (details) => artDrag += details.delta.dx,
+      onHorizontalDragEnd: (details) {
+        final velocity = details.primaryVelocity ?? 0;
+        if (artDrag.abs() < 40 && velocity.abs() < 400) return;
+        final delta = velocity.abs() >= 400 ? velocity : artDrag;
+        control(delta < 0 ? 1 : -1, true);
+      },
+      child: SizedBox(
+        width: width,
+        height: edge,
+        child: paused
+            ? Stack(
+                children: [
+                  for (final side in [-1, 1, 0])
+                    positionedCover(
+                      side: side,
+                      index: side == 0
+                          ? current
+                          : side < 0
+                          ? previousArt
+                          : nextArt,
+                      width: width,
+                      size: size,
+                      edge: edge,
+                      motion: motion,
+                    ),
+                ],
+              )
+            : ClipRect(
+                child: AnimatedSwitcher(
+                  duration: motion,
+                  switchInCurve: Curves.easeInOut,
+                  switchOutCurve: Curves.easeInOut,
+                  transitionBuilder: (child, animation) => AnimatedBuilder(
+                    animation: animation,
+                    child: child,
+                    builder: (_, art) {
+                      final sign = animation.status == AnimationStatus.reverse
+                          ? -1
+                          : 1;
+                      return FractionalTranslation(
+                        translation: Offset(
+                          sign * artDirection * (1 - animation.value),
+                          0,
+                        ),
+                        child: art,
+                      );
+                    },
+                  ),
+                  child: playerCover(current, size, true),
+                ),
+              ),
       ),
     );
   }
+
+  Widget playerCover(int index, double size, bool center) => TrackArt(
+    key: ValueKey((revision, index, tracks[index].id)),
+    index: index,
+    size: size,
+    source: playerImage(index),
+    onChanged: center ? () => setState(() => revision++) : null,
+  );
 
   Widget positionedCover({
     required int side,
@@ -1727,13 +1777,7 @@ class _MusicState extends State<Music> {
           duration: motion,
           builder: (_, opacity, child) =>
               Opacity(opacity: opacity, child: child),
-          child: TrackArt(
-            key: ValueKey((revision, index, tracks[index].id)),
-            index: index,
-            size: size,
-            source: playerImage(index),
-            onChanged: center ? () => setState(() => revision++) : null,
-          ),
+          child: playerCover(index, size, center),
         ),
       ),
     );
@@ -1804,6 +1848,7 @@ class _MusicState extends State<Music> {
                       .clamp(0.0, box.maxWidth - 40);
                   final skipStyle = IconButton.styleFrom(
                     fixedSize: Size.square(skipSize),
+                    shape: const RoundedRectangleBorder(),
                     padding: EdgeInsets.zero,
                     iconSize: skipSize * .76,
                     foregroundColor: colors.onSurface,
@@ -1834,7 +1879,7 @@ class _MusicState extends State<Music> {
                                         .headlineSmall
                                         ?.copyWith(fontWeight: FontWeight.bold),
                                     textAlign: TextAlign.center,
-                                    maxLines: 2,
+                                    maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
@@ -1908,34 +1953,37 @@ class _MusicState extends State<Music> {
                                   mainAxisAlignment:
                                       MainAxisAlignment.spaceBetween,
                                   children: [
-                                    IconButton(
+                                    _PlaybackButton(
                                       tooltip: 'Предыдущий',
                                       style: skipStyle,
                                       onPressed: () => control(-1),
-                                      icon: const Icon(
-                                        Icons.skip_previous_rounded,
-                                      ),
+                                      icon: const Icon(Icons.skip_previous),
                                     ),
-                                    IconButton.filled(
+                                    _PlaybackButton(
                                       tooltip: playing ? 'Пауза' : 'Играть',
                                       style: IconButton.styleFrom(
                                         fixedSize: Size.square(playSize),
-                                        shape: const CircleBorder(),
+                                        shape: const RoundedRectangleBorder(),
+                                        foregroundColor: colors.primary,
+                                        side: BorderSide(
+                                          color: colors.primary,
+                                          width: 4,
+                                        ),
                                         padding: EdgeInsets.zero,
                                       ),
                                       onPressed: () => control(),
                                       icon: Icon(
                                         playing
-                                            ? Icons.pause_rounded
-                                            : Icons.play_arrow_rounded,
+                                            ? Icons.pause
+                                            : Icons.play_arrow,
                                         size: playSize * .69,
                                       ),
                                     ),
-                                    IconButton(
+                                    _PlaybackButton(
                                       tooltip: 'Следующий',
                                       style: skipStyle,
                                       onPressed: () => control(1),
-                                      icon: const Icon(Icons.skip_next_rounded),
+                                      icon: const Icon(Icons.skip_next),
                                     ),
                                   ],
                                 ),
@@ -1954,6 +2002,73 @@ class _MusicState extends State<Music> {
                   );
                 },
               ),
+      ),
+    );
+  }
+}
+
+class _PlaybackButton extends StatefulWidget {
+  const _PlaybackButton({
+    required this.tooltip,
+    required this.style,
+    required this.onPressed,
+    required this.icon,
+  });
+
+  final String tooltip;
+  final ButtonStyle style;
+  final VoidCallback onPressed;
+  final Icon icon;
+
+  @override
+  State<_PlaybackButton> createState() => _PlaybackButtonState();
+}
+
+class _PlaybackButtonState extends State<_PlaybackButton>
+    with SingleTickerProviderStateMixin {
+  late final controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 280),
+  );
+  static final bounce = TweenSequence<double>([
+    for (final (from, to, weight) in const [
+      (1.0, .93, 70.0),
+      (.93, 1.025, 110.0),
+      (1.025, 1.0, 100.0),
+    ])
+      TweenSequenceItem(
+        tween: Tween(
+          begin: from,
+          end: to,
+        ).chain(CurveTween(curve: Curves.easeInOut)),
+        weight: weight,
+      ),
+  ]);
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (_, child) => Transform.scale(
+        scale: reduced ? 1 : bounce.evaluate(controller),
+        transformHitTests: false,
+        child: child,
+      ),
+      child: IconButton(
+        tooltip: widget.tooltip,
+        style: widget.style,
+        icon: widget.icon,
+        onPressed: () {
+          if (!reduced) controller.forward(from: 0);
+          widget.onPressed();
+        },
       ),
     );
   }

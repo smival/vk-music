@@ -1,5 +1,11 @@
 # История изменений
 
+## 0.1.22
+
+- Added square playback controls with a 4 dp outline around play and pause and a subtle bounce on each tap.
+- Swipe the artwork to change tracks. Covers now slide during playback as well as on pause.
+- Long track titles and artist names no longer move the progress bar or controls.
+
 ## 0.1.21
 
 - Fixed a crash when playback stopped while Android was starting the foreground service.

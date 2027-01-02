@@ -1,6 +1,6 @@
 # VK Music для Android
 
-Экспериментальный клиент для личного использования. Версия 0.1.21. Приложение загружает «Мою музыку» в порядке веб-библиотеки ВК, сохраняет повторы и воспроизводит доступные записи через Android Media3.
+Экспериментальный клиент для личного использования. Версия 0.1.22. Приложение загружает «Мою музыку» в порядке веб-библиотеки ВК, сохраняет повторы и воспроизводит доступные записи через Android Media3.
 
 ## Сборка
 
@@ -11,7 +11,7 @@ flutter pub get
 flutter analyze
 flutter test
 flutter build apk --release --flavor dev
-adb install -r build/app/outputs/install/vk-music-0.1.21.apk
+adb install -r build/app/outputs/install/vk-music-0.1.22.apk
 ```
 
 Flutter подготавливает локальные файлы Gradle при сборке. Для Kotlin-тестов после сборки запустите `cd android && ./gradlew :app:testDevDebugUnitTest`. Вариант devRelease подписывается локальным отладочным ключом.

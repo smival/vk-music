@@ -16,6 +16,7 @@ class MainActivity : FlutterActivity() {
     private val io=Executors.newSingleThreadExecutor()
     private val syncWorker=Executors.newSingleThreadExecutor()
     private var advances=0
+    private var lastDirection=1
     private var pauseAfterSelection = false
     private val snapshot by lazy { AtomicFile(File(filesDir,"tracks.json")) }
     private var queue=listOf<Song>()
@@ -205,10 +206,10 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
                     }
-                    "step" -> {
+                    "step", "swipe" -> {
                         val direction = call.arguments as Int
                         val playing = player
-                        if (direction < 0 && playing != null && !loading && !announcing && lastError == 0 &&
+                        if (call.method == "step" && direction < 0 && playing != null && !loading && !announcing && lastError == 0 &&
                             playing.isCurrentMediaItemSeekable && playing.currentPosition > 3000L) {
                             afterSync = null
                             playing.seekTo(0)
@@ -356,7 +357,7 @@ class MainActivity : FlutterActivity() {
                         val playing = if (loading) !pauseAfterSelection else player?.playWhenReady == true
                         result.success(listOf(active,if(playing)1 else 0,if(announcing)0 else lastError,
                             p?.currentPosition?:0L,(p?.duration?:0L).coerceAtLeast(0L),
-                            if(p?.isCurrentMediaItemSeekable==true)1 else 0,if(saved)1 else 0,progress,p?.bufferedPosition?:0L,advances,neighbor(-1),neighbor(1)))
+                            if(p?.isCurrentMediaItemSeekable==true)1 else 0,if(saved)1 else 0,progress,p?.bufferedPosition?:0L,advances,neighbor(-1),neighbor(1),lastDirection))
                     }
                     "seek"->{
                         val args=call.arguments as List<*>
@@ -634,6 +635,7 @@ class MainActivity : FlutterActivity() {
             stop()
             PlaybackService.controls?.invokeMethod("queueStopped",null)
         }else {
+            lastDirection=direction
             advances++
             val paused = !ended && pausedSelection()
             select(next,null,paused=paused)
