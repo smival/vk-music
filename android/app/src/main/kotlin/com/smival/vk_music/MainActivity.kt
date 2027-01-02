@@ -22,6 +22,7 @@ class MainActivity : FlutterActivity() {
     private var library=listOf<Song>()
     private val store by lazy { OfflineStore.get(this) }
     private val downloads=Executors.newFixedThreadPool(3)
+    private val fileExports = Executors.newSingleThreadExecutor()
     private val downloadsInfo=Executors.newSingleThreadExecutor()
     private var batch: CacheBatch?=null
     private var synced=false
@@ -54,7 +55,7 @@ class MainActivity : FlutterActivity() {
     private fun remember(){
         val song=queue.getOrNull(active) ?: return
         val p=player ?: return
-        if(!started || announcing || loading || lastError!=0 || !prefs.getBoolean("resume",true))return
+        if ((!started && !pauseAfterSelection) || announcing || loading || lastError != 0 || !prefs.getBoolean("resume",true)) return
         prefs.edit().putString("id",song.id).putInt("number",song.number)
             .putString("name",song.name).putBoolean("cached",playCached)
             .putLong("ms",p.currentPosition.coerceAtLeast(0L)).apply()
@@ -207,7 +208,7 @@ class MainActivity : FlutterActivity() {
                     "step" -> {
                         val direction = call.arguments as Int
                         val playing = player
-                        if (direction < 0 && playing != null && !loading && !announcing &&
+                        if (direction < 0 && playing != null && !loading && !announcing && lastError == 0 &&
                             playing.isCurrentMediaItemSeekable && playing.currentPosition > 3000L) {
                             afterSync = null
                             playing.seekTo(0)
@@ -219,7 +220,7 @@ class MainActivity : FlutterActivity() {
                         afterSync=null
                         if(active>=0){
                             if(lastError!=0){order.reset();select(active,null)}
-                            else if(loading)stop()
+                            else if (loading) pauseAfterSelection = !pauseAfterSelection
                             else player?.let{if(it.playWhenReady)it.pause() else it.play()}
                         }
                         result.success(null)
@@ -352,7 +353,8 @@ class MainActivity : FlutterActivity() {
                             return order.step(rows, active, direction)?.takeUnless { it == active } ?: -1
                         }
                         val saved=queue.getOrNull(active)?.let { store.find(it)!=null } == true
-                        result.success(listOf(active,if(player?.playWhenReady==true)1 else 0,if(announcing)0 else lastError,
+                        val playing = if (loading) !pauseAfterSelection else player?.playWhenReady == true
+                        result.success(listOf(active,if(playing)1 else 0,if(announcing)0 else lastError,
                             p?.currentPosition?:0L,(p?.duration?:0L).coerceAtLeast(0L),
                             if(p?.isCurrentMediaItemSeekable==true)1 else 0,if(saved)1 else 0,progress,p?.bufferedPosition?:0L,advances,neighbor(-1),neighbor(1)))
                     }
@@ -613,6 +615,8 @@ class MainActivity : FlutterActivity() {
         else -> library.indices.toList()
     }
     private var selection=0
+    private fun pausedSelection() = pauseAfterSelection || (started && player?.playWhenReady == false)
+
     private fun advance(direction:Int=1, ended:Boolean=false, broken:Boolean=false){
         if(active<0)return
         if(updating && !synced && !playCached && library.isNotEmpty()){
@@ -631,18 +635,27 @@ class MainActivity : FlutterActivity() {
             PlaybackService.controls?.invokeMethod("queueStopped",null)
         }else {
             advances++
-            val paused = !ended && !broken && (pauseAfterSelection || (started && player?.playWhenReady == false))
+            val paused = !ended && pausedSelection()
             select(next,null,paused=paused)
         }
     }
 
     private fun broken(i:Int){
         if(i!=active || announcing)return
+        val paused = pausedSelection()
         queue[i].let{sourceStatus(it,true);it.url=""}
         Journal.add(Event.NO_SOURCE,i+1)
         prefs.edit().remove("number").apply()
         loading=false
         started=false
+        if (paused) {
+            pauseAfterSelection = true
+            val ticket = selection
+            handler.post {
+                if (ticket == selection) advance(broken = true)
+            }
+            return
+        }
         announcing=true
         start(i)
     }
@@ -658,8 +671,8 @@ class MainActivity : FlutterActivity() {
             return
         }
         val ticket=++selection
-        pauseAfterSelection=paused
         remember()
+        pauseAfterSelection=paused
         started=false
         loading=true
         announcing=false
@@ -775,7 +788,10 @@ class MainActivity : FlutterActivity() {
         }else p.setMediaItem(t.media())
         if(offset>0 && (t.seconds<=0 || offset<t.seconds*1000L))p.seekTo(offset)
         p.prepare()
-        if (pauseAfterSelection && !announcing) p.pause() else p.play()
+        if (pauseAfterSelection && !announcing) {
+            p.pause()
+            remember()
+        } else p.play()
     }
     private fun updateSession(){
         val t=queue.getOrNull(active) ?:return
@@ -787,7 +803,7 @@ class MainActivity : FlutterActivity() {
             .putExtra("duration",if(p.duration>0)p.duration else t.seconds*1000L)
             .putExtra("seekable",p.isCurrentMediaItemSeekable && p.duration>0)
             .putExtra("time",android.os.SystemClock.elapsedRealtime())
-        runCatching{startForegroundService(intent)}.onFailure{Journal.add(Event.PLAYER_ERROR,active+1,-1)}
+        runCatching{PlaybackService.update(this, intent)}.onFailure{Journal.add(Event.PLAYER_ERROR,active+1,-1)}
     }
     private fun stop(){
         afterSync=null
@@ -805,7 +821,7 @@ class MainActivity : FlutterActivity() {
         lastError=0
         player?.release()
         player=null
-        stopService(Intent(this,PlaybackService::class.java))
+        PlaybackService.stop(this)
     }
 
     override fun onDestroy(){
@@ -816,6 +832,7 @@ class MainActivity : FlutterActivity() {
         artWorker.shutdownNow()
         downloadsInfo.shutdown()
         export?.cancelled = true
+        fileExports.shutdown()
         downloads.shutdown()
         PlaybackService.seek=null
         syncWorker.shutdownNow()
@@ -836,7 +853,7 @@ class MainActivity : FlutterActivity() {
         val job = AudioExport(applicationContext, store.exportSource(cached != null))
         val bitrate = prefs.getInt("downloadBitrate", 0)
         export = job
-        downloads.execute {
+        fileExports.execute {
             val outcome = runCatching {
                 job.save(song, bitrate) { percent ->
                     runOnUiThread {

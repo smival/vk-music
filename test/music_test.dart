@@ -749,4 +749,47 @@ void main() {
       expect(find.byTooltip('Об этой обложке'), findsNothing);
     },
   );
+  for (final full in [false, true]) {
+    testWidgets('Drag across track change does not seek, fullPlayer=$full', (
+      tester,
+    ) async {
+      var index = 0;
+      final seeks = <dynamic>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+        if (call.method == 'sync') {
+          return '[[1,"A","One","3:00","1",""],[2,"B","Two","3:00","2",""]]';
+        }
+        if (call.method == 'state') {
+          return [index, 1, 0, 1000, 180000, 1, 0, -1, 0, index];
+        }
+        if (call.method == 'seek') seeks.add(call.arguments);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
+      await tester.pumpWidget(const MaterialApp(home: Music()));
+      await tester.tap(find.text('Загрузить мою музыку'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('One'));
+      await tester.pumpAndSettle();
+      if (full) {
+        await tester.fling(find.byType(PageView), const Offset(-650, 0), 1500);
+        await tester.pumpAndSettle();
+      }
+      final drag = await tester.startGesture(
+        tester.getCenter(find.byType(Slider)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      await drag.moveBy(const Offset(60, 0));
+      await tester.pump();
+      index = 1; // The player advances on its own.
+      await tester.pump(const Duration(milliseconds: 600));
+      await drag.moveBy(const Offset(30, 0));
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(seeks, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 }

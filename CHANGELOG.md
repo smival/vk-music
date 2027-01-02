@@ -1,5 +1,13 @@
 # История изменений
 
+## 0.1.21
+
+- Fixed a crash when playback stopped while Android was starting the foreground service.
+- File export and cancellation now work during bulk caching.
+- Skipping unavailable tracks while paused stays silent. The player remembers the selected track.
+- Both players cancel a seek gesture when the track changes.
+- Previous works after a playback error. Play during loading resumes playback when the track is ready.
+
 ## 0.1.20
 
 - Во время паузы видны края обложек соседних треков. Переход по стрелкам сохраняет паузу.

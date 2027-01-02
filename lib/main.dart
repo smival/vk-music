@@ -981,6 +981,25 @@ class _MusicState extends State<Music> {
 
   String clock(int ms) =>
       '${ms ~/ 60000}:${(ms ~/ 1000 % 60).toString().padLeft(2, '0')}';
+  Widget positionSlider() => Slider(
+    key: ValueKey(current),
+    secondaryActiveColor: const Color(0xFF479DF5),
+    secondaryTrackValue: duration <= 0
+        ? 0.0
+        : saved
+        ? duration.toDouble()
+        : buffered.clamp(0, duration).toDouble(),
+    semanticFormatterCallback: (v) => clock(v.round()),
+    max: duration > 0 ? duration.toDouble() : 1,
+    value: (dragging ?? position.toDouble())
+        .clamp(0.0, duration > 0 ? duration.toDouble() : 1.0)
+        .toDouble(),
+    onChanged: seekable && (!busy || starting)
+        ? (v) => setState(() => dragging = v)
+        : null,
+    onChangeEnd: seekable && (!busy || starting) ? seek : null,
+  );
+
   Future<void> seek(double value) async {
     final index = current;
     try {
@@ -1502,32 +1521,7 @@ class _MusicState extends State<Music> {
                         child: Row(
                           children: [
                             Text(clock(dragging?.round() ?? position)),
-                            Expanded(
-                              child: Slider(
-                                key: ValueKey(current),
-                                secondaryActiveColor: const Color(0xFF479DF5),
-                                secondaryTrackValue: duration <= 0
-                                    ? 0.0
-                                    : saved
-                                    ? duration.toDouble()
-                                    : buffered.clamp(0, duration).toDouble(),
-                                semanticFormatterCallback: (v) =>
-                                    clock(v.round()),
-                                max: duration > 0 ? duration.toDouble() : 1,
-                                value: (dragging ?? position.toDouble())
-                                    .clamp(
-                                      0.0,
-                                      duration > 0 ? duration.toDouble() : 1.0,
-                                    )
-                                    .toDouble(),
-                                onChanged: seekable && (!busy || starting)
-                                    ? (v) => setState(() => dragging = v)
-                                    : null,
-                                onChangeEnd: seekable && (!busy || starting)
-                                    ? seek
-                                    : null,
-                              ),
-                            ),
+                            Expanded(child: positionSlider()),
                             Text(clock(duration)),
                           ],
                         ),
@@ -1896,20 +1890,7 @@ class _MusicState extends State<Music> {
                                     ),
                                   ],
                                 ),
-                                Slider(
-                                  max: duration > 0 ? duration.toDouble() : 1,
-                                  value: (dragging ?? position.toDouble())
-                                      .clamp(
-                                        0.0,
-                                        duration > 0
-                                            ? duration.toDouble()
-                                            : 1.0,
-                                      ),
-                                  onChanged: seekable
-                                      ? (v) => setState(() => dragging = v)
-                                      : null,
-                                  onChangeEnd: seekable ? seek : null,
-                                ),
+                                positionSlider(),
                                 Row(
                                   mainAxisAlignment:
                                       MainAxisAlignment.spaceBetween,

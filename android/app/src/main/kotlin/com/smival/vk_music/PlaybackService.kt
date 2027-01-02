@@ -1,6 +1,7 @@
 package com.smival.vk_music
 
 import android.app.*
+import android.content.Context
 import android.content.Intent
 import android.media.MediaMetadata
 import android.media.session.MediaSession
@@ -12,6 +13,26 @@ class PlaybackService : Service() {
         var seek: ((Long) -> Unit)? = null
         var artwork: Pair<String,android.graphics.Bitmap>?=null
         var controls: MethodChannel? = null
+
+        // All requests and service callbacks run on the main thread.
+        private const val REQUEST = "playbackRequest"
+        private var latestRequest = 0
+        private var pendingStart = false
+        private var stopRequested = false
+
+        fun update(context: Context, intent: Intent) {
+            val request = latestRequest + 1
+            context.startForegroundService(intent.putExtra(REQUEST, request))
+            latestRequest = request
+            pendingStart = true
+            stopRequested = false
+        }
+
+        fun stop(context: Context) {
+            // Stopping before onStartCommand can leave Android waiting for startForeground.
+            if (pendingStart) stopRequested = true
+            else context.stopService(Intent(context, PlaybackService::class.java))
+        }
     }
     private lateinit var session: MediaSession
     private val channel = "playback"
@@ -31,6 +52,7 @@ class PlaybackService : Service() {
         session.isActive = true
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val latest = intent?.getIntExtra(REQUEST, 0) == latestRequest
         val playing = intent?.getBooleanExtra("playing", false) == true
         val title = intent?.getStringExtra("title").orEmpty()
         val artist = intent?.getStringExtra("artist").orEmpty()
@@ -64,6 +86,15 @@ class PlaybackService : Service() {
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken))
             .setOnlyAlertOnce(true).build()
         startForeground(41, note)
+        if (latest) {
+            pendingStart = false
+            if (stopRequested) {
+                stopRequested = false
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+        }
         if (!playing) stopForeground(STOP_FOREGROUND_DETACH)
         return START_NOT_STICKY
     }
